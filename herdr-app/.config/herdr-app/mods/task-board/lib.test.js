@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -336,4 +336,36 @@ test("fullText keeps a message's lines and words, drops link targets and markdow
   assert.equal(fullText("**#1414 is merged** (`11cfd8f6`).\n\n- c1 starts [the release](https://x/y) now."), "#1414 is merged (11cfd8f6).\n- c1 starts the release now.");
   assert.equal(fullText("x".repeat(900)).length, 600);
   assert.equal(fullText(null), "");
+});
+
+test("keyAction maps keys to board actions, vim keys and arrows alike", () => {
+  for (const [k, a] of [["j", "down"], ["down", "down"], ["k", "up"], ["up", "up"], ["h", "left"], ["left", "left"], ["l", "right"], ["right", "right"],
+    ["]", "next-task"], ["[", "prev-task"], ["enter", "peek"], ["p", "peek"], ["a", "approve"], ["d", "decline"], ["r", "reply"], ["s", "status"],
+    ["o", "open"], ["n", "new"], ["shift-n", "next-lead"], ["0", "lead"], ["f", "fold"], ["shift-r", "recheck"], ["shift-/", "help"], ["?", "help"], ["escape", "escape"]])
+    assert.equal(keyAction(k), a, k);
+  assert.equal(keyAction("x"), null);
+  assert.equal(keyAction("cmd-k"), null);
+});
+
+// columns hold [2, 0, 1, 0, 3] cards; the lead strip sits above them as col -1
+const COUNTS = [2, 0, 1, 0, 3];
+test("moveSel walks a column with j/k and stops at its ends; k from the top goes to the lead", () => {
+  assert.deepEqual(moveSel(COUNTS, { col: 0, row: 0 }, "down"), { col: 0, row: 1 });
+  assert.deepEqual(moveSel(COUNTS, { col: 0, row: 1 }, "down"), { col: 0, row: 1 });
+  assert.deepEqual(moveSel(COUNTS, { col: 0, row: 0 }, "up"), { col: -1, row: 0 });
+  assert.deepEqual(moveSel(COUNTS, { col: -1, row: 0 }, "down"), { col: 0, row: 0 });
+});
+
+test("moveSel h/l skips empty columns and keeps the row when it can", () => {
+  assert.deepEqual(moveSel(COUNTS, { col: 0, row: 1 }, "right"), { col: 2, row: 0 });
+  assert.deepEqual(moveSel(COUNTS, { col: 2, row: 0 }, "right"), { col: 4, row: 0 });
+  assert.deepEqual(moveSel(COUNTS, { col: 4, row: 2 }, "right"), { col: 4, row: 2 });
+  assert.deepEqual(moveSel(COUNTS, { col: 4, row: 2 }, "left"), { col: 2, row: 0 });
+});
+
+test("moveSel starts on the first card that needs you, else the first card, else the lead", () => {
+  assert.deepEqual(moveSel(COUNTS, null, "down"), { col: 2, row: 0 });
+  assert.deepEqual(moveSel([1, 0, 0, 0, 0], null, "down"), { col: 0, row: 0 });
+  assert.deepEqual(moveSel([0, 0, 0, 0, 0], null, "down"), { col: -1, row: 0 });
+  assert.deepEqual(moveSel(COUNTS, { col: 0, row: 5 }, "down"), { col: 0, row: 1 });
 });

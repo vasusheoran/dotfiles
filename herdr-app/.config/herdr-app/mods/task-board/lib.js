@@ -247,3 +247,22 @@ export function fullText(text) {
   return String(text ?? "").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\*\*|`/g, "")
     .split("\n").map((l) => l.trimEnd()).filter((l) => l.trim()).join("\n").slice(0, 600);
 }
+
+// the board's keys; the bare-key ones act only while no text box has the keyboard
+const KEYS = { j: "down", down: "down", k: "up", up: "up", h: "left", left: "left", l: "right", right: "right",
+  "]": "next-task", "[": "prev-task", enter: "peek", p: "peek", a: "approve", d: "decline", r: "reply", s: "status",
+  o: "open", n: "new", "shift-n": "next-lead", 0: "lead", f: "fold", "shift-r": "recheck", "shift-/": "help", "?": "help", escape: "escape" };
+export const keyAction = (keystroke) => KEYS[keystroke] ?? null;
+
+// the selected card as {col, row} over the columns' card counts; col -1 is the lead strip
+export function moveSel(counts, cur, dir) {
+  const filled = counts.map((n, i) => (n > 0 ? i : -1)).filter((i) => i >= 0);
+  if (!cur) return counts[2] > 0 ? { col: 2, row: 0 } : filled.length ? { col: filled[0], row: 0 } : { col: -1, row: 0 };
+  if (cur.col === -1) return dir === "down" && filled.length ? { col: filled[0], row: 0 } : cur;
+  if (!counts[cur.col]) return moveSel(counts, null, dir);
+  const row = Math.min(cur.row, counts[cur.col] - 1);
+  if (dir === "down") return { col: cur.col, row: Math.min(row + 1, counts[cur.col] - 1) };
+  if (dir === "up") return row === 0 ? { col: -1, row: 0 } : { col: cur.col, row: row - 1 };
+  const next = dir === "right" ? filled.find((i) => i > cur.col) : [...filled].reverse().find((i) => i < cur.col);
+  return next === undefined ? { col: cur.col, row } : { col: next, row: Math.min(row, counts[next] - 1) };
+}
