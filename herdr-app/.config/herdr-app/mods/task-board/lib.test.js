@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -145,4 +145,29 @@ test("on the Tasks tab, the key goes back to the tab you came from", () => {
 test("on the Tasks tab with nowhere to go back to, the key does nothing", () => {
   const r = toggleTab({ spaces: [sp("s1", ["b"])], panes: [boardPane("b")], focused: at("s1", "b"), from: at("s1", "gone"), mod: "task-board" });
   assert.deepEqual(r.steps, []);
+});
+
+const entry = (content) => JSON.stringify({ type: "assistant", message: { content } });
+
+test("lastActivity shows the newest step: a tool call names the tool and what it is doing", () => {
+  const log = [entry([{ type: "text", text: "Reading the reels data." }]), entry([{ type: "tool_use", name: "Bash", input: { command: "ls reels/", description: "List the reels folder" } }])].join("\n");
+  assert.equal(lastActivity(log), "Bash: List the reels folder");
+});
+
+test("lastActivity falls back to a tool's command or file when it has no description", () => {
+  assert.equal(lastActivity(entry([{ type: "tool_use", name: "Read", input: { file_path: "/x/plan.md" } }])), "Read: /x/plan.md");
+  assert.equal(lastActivity(entry([{ type: "tool_use", name: "Bash", input: { command: "gh issue view 1246" } }])), "Bash: gh issue view 1246");
+});
+
+test("lastActivity prefers words when the newest entry is text", () => {
+  const log = [entry([{ type: "tool_use", name: "Bash", input: { command: "x" } }]), entry([{ type: "text", text: "Week one: 12 reels." }])].join("\n");
+  assert.equal(lastActivity(log), "Week one: 12 reels.");
+  assert.equal(lastActivity(""), null);
+});
+
+test("a live lead with no pane gets a tab, once", () => {
+  const tasks = [{ id: "a", lead: { terminal: "t1" } }, { id: "b", lead: { terminal: "t2" } }, { id: "c", lead: { terminal: "t3" } }, { id: "d", lead: { terminal: "t4" } }];
+  const terms = { t1: { state: "live" }, t2: { state: "live" }, t3: { state: "exited" }, t4: { state: "live" } };
+  const panes = [{ terminal: "t2", tab: "x" }];
+  assert.deepEqual(leadsToKeep(tasks, terms, panes, new Set(["t4"])), [{ task: "a", terminal: "t1" }]);
 });

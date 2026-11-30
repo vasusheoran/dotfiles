@@ -2,11 +2,11 @@
 // Queued / Working / Needs you / In review / Done. A card's column comes from facts (lib.js column), never from an agent's report.
 // Reads `work task ls` every 4s, each linked PR's state at most every 60s, each card's last Claude message at most every 20s.
 // Writes only through `work task …`. When a card turns done or stalled, it sends the task's lead one line (not while the lead is working).
-// Opened as a tab. The toggle key opens this mod as a tiny overlay that only switches tabs (toggleTab), then closes. The zaksha-board mod is separate and untouched.
+// Opened as a tab; it gives each lead a tab of its own (leads run without a pane otherwise). The toggle key opens this mod as a tiny overlay that only switches tabs (toggleTab), then closes. The zaksha-board mod is separate and untouched.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, theme, home } from "herdr";
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastAssistantText, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab } from "./lib.js";
+import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000;
@@ -40,9 +40,25 @@ export default class TaskBoard extends View {
     try { this.tasks = JSON.parse(r.stdout).filter((t) => t.state === "open").sort((a, b) => String(b.created).localeCompare(String(a.created))); this.err = ""; }
     catch { this.err = "work task ls: not JSON"; }
     if (!this.tasks.some((t) => t.id === this.sel)) this.sel = this.tasks[0]?.id ?? null;
+    this.keepLeads();
     await Promise.all([this.readPrs(), this.readWhy()]);
     this.wake();
     cx.notify();
+  }
+
+  // a lead runs without a pane, so it shows nowhere; give it a tab named after its task, and keep the tab you are on
+  keepLeads() {
+    this.kept ??= new Set(); this.naming ??= {};
+    for (const k of leadsToKeep(this.tasks, this.terms(), panes(), this.kept)) {
+      this.kept.add(k.terminal); this.naming[k.terminal] = this.tasks.find((t) => t.id === k.task)?.line ?? k.task;
+      const f = focused();
+      run("terminal.keep", { terminal: k.terminal, place: "tab" });
+      if (f) run("tab.select", { id: f.tab });
+    }
+    for (const [terminal, line] of Object.entries(this.naming)) {
+      const pane = panes().find((p) => p.terminal === terminal);
+      if (pane) { run("tab.rename", { id: pane.tab, name: `Lead: ${line.slice(0, 28)}` }); delete this.naming[terminal]; }
+    }
   }
 
   async readPrs() {
@@ -53,13 +69,13 @@ export default class TaskBoard extends View {
     }));
   }
 
-  // the last thing each session said: its Claude log's last assistant text, else its screen's last line
+  // each session's newest step (its words, else the tool it is running): every poll while working, else every 20s
   async readWhy() {
-    const now = Date.now(), items = this.tasks.flatMap((t) => [{ key: `${t.id}/lead`, cwd: t.cwd, ...t.lead }, ...t.cards.map((c) => ({ key: `${t.id}/${c.id}`, cwd: t.cwd, ...c }))]);
-    const due = items.filter((x) => x.session && now - (this.why[x.key]?.at ?? 0) >= WHY_MS);
+    const terms = this.terms(), now = Date.now(), items = this.tasks.flatMap((t) => [{ key: `${t.id}/lead`, cwd: t.cwd, ...t.lead }, ...t.cards.map((c) => ({ key: `${t.id}/${c.id}`, cwd: t.cwd, ...c }))]);
+    const due = items.filter((x) => x.session && now - (this.why[x.key]?.at ?? 0) >= (terms[x.terminal]?.status === "working" ? POLL_MS - 500 : WHY_MS));
     await Promise.all(due.map(async (x) => {
       const log = await exec("tail", ["-c", "200000", logPath(home(), x.cwd, x.session)]).catch(() => null);
-      let text = log?.code === 0 ? lastAssistantText(log.stdout) : null, screen = "";
+      let text = log?.code === 0 ? lastActivity(log.stdout) : null, screen = "";
       if (!text && x.terminal) { const s = await exec("hc", ["read", x.terminal, "--lines", "15"]).catch(() => null); screen = s?.code === 0 ? String(s.stdout) : ""; }
       this.why[x.key] = { text: whyText(text, screen), at: now };
     }));
@@ -104,6 +120,13 @@ export default class TaskBoard extends View {
     task(args).then((r) => { this.flash = r?.code === 0 ? ok : `failed: ${String(r?.stderr ?? "").trim().split("\n").pop()}`; this.poll(cx); });
   }
 
+  // the reply input, with a way out
+  replyBox(t) {
+    return h_flex().w_full().gap(4).items_center()
+      .child(Input.new(this.answer).flex_1().min_w(0).h(28).px(6).rounded(5).border_1().border_color(t.accent).bg(t.background).text_size(12))
+      .child(this.btn(t, "reply:cancel", "Cancel", () => { this.reply = null; this.answer.set_value(""); }));
+  }
+
   btn(t, id, label, on, primary) {
     return div().id(id).px(8).py(3).rounded(5).border_1().border_color(primary ? t.accent : t.border).bg(primary ? t.accent : t.raised)
       .text_color(primary ? t.background : t.foreground).text_size(11).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -113,18 +136,20 @@ export default class TaskBoard extends View {
   card(t, tk, c) {
     const key = `${tk.id}/${c.id}`, why = this.why[key]?.text ?? "", g = c.gate, q = g?.kind === "question";
     const tag = c.col === "stalled" || c.col === "parked" ? COL_TEXT[c.col] : c.issue ?? (c.reason ? "new" : "");
-    const replying = this.reply?.task === tk.id && this.reply?.card === c.id;
+    const replying = c.id !== "lead" && this.reply?.task === tk.id && this.reply?.card === c.id, open = !!this.expanded?.[key], long = (g?.text ?? "").length > 110;
     const acts = [];
     if (c.terminal) acts.push(this.btn(t, `${key}:peek`, "Peek", () => run("terminal.peek", { terminal: c.terminal })));
     if (c.col === "queued") acts.push(this.btn(t, `${key}:start`, "Start now", (cx) => this.act(["card", "start", tk.id, c.id], `started ${c.id}`, cx)));
     if (g && !q) { acts.push(this.btn(t, `${key}:ok`, "Approve", (cx) => this.act(["approve", tk.id, c.id, "--at", g.at], `approved ${c.id}`, cx), true));
       acts.push(this.btn(t, `${key}:no`, "Decline", (cx) => this.act(["decline", tk.id, c.id, "--at", g.at], `declined ${c.id}`, cx))); }
-    if (c.session || q) acts.push(this.btn(t, `${key}:tell`, q ? "Answer" : "Tell", () => { this.reply = { task: tk.id, card: c.id, question: q }; this.answer.focus(); }, q));
+    if (c.session || g) acts.push(this.btn(t, `${key}:tell`, q ? "Answer" : g ? "Ask" : "Tell", () => { this.reply = { task: tk.id, card: c.id, question: q }; this.answer.focus(); }, q));
     return v_flex().id(key).w_full().flex_none().p(8).gap(4).rounded(7).border_1().border_color(c.col === "needs" || c.col === "stalled" ? t.accent : t.border).bg(t.raised)
       .child(h_flex().w_full().gap(6).child(sans(12, t.foreground, c.title).font_semibold().flex_1().min_w(0).truncate()).when(!!tag, (e) => e.child(mono(10, t.dim, tag).flex_none())))
-      .when(!!g, (e) => e.child(sans(12, t.foreground, `${g.kind}: ${g.text}`).w_full()))
-      .when(!!why, (e) => e.child(sans(11, t.muted, why).w_full().max_h(44).overflow_hidden()))
-      .when(replying, (e) => e.child(Input.new(this.answer).w_full().h(28).px(6).rounded(5).border_1().border_color(t.accent).bg(t.background).text_size(12)))
+      .when(!!g, (e) => e.child(sans(12, t.foreground, `${g.kind}: ${g.text}`).w_full().when(!open, (x) => x.max_h(60).overflow_hidden())))
+      .when(long, (e) => e.child(div().id(`${key}:more`).text_size(11).text_color(t.accent).cursor_pointer()
+        .on_click((_e, cx) => { cx.stop_propagation(); (this.expanded ??= {})[key] = !open; cx.notify(); }).child(open ? "Less" : "More")))
+      .when(!g && !!why, (e) => e.child(sans(11, c.col === "working" ? t.working : t.muted, why).w_full().max_h(32).overflow_hidden()))
+      .when(replying, (e) => e.child(this.replyBox(t)))
       .when(acts.length > 0, (e) => e.child(h_flex().w_full().flex_wrap().gap(4).children(acts)));
   }
 
@@ -152,7 +177,7 @@ export default class TaskBoard extends View {
         .child(sans(11, t.muted, leadWhy).flex_1().min_w(0).truncate())
         .when(!!tk.lead?.terminal, (e) => e.child(this.btn(t, "lead:peek", "Peek", () => run("terminal.peek", { terminal: tk.lead.terminal }))))
         .child(this.btn(t, "lead:tell", "Tell", () => { this.reply = { task: tk.id, card: "lead", question: tk.lead?.gate?.kind === "question" }; this.answer.focus(); })))
-      .when(this.reply?.card === "lead", (e) => e.child(Input.new(this.answer).w_full().h(28).px(6).rounded(5).border_1().border_color(t.accent).bg(t.background).text_size(12)));
+      .when(this.reply?.card === "lead", (e) => e.child(this.replyBox(t)));
     const cols = h_flex().w_full().flex_1().min_h(0).gap(8).p(10).items_start().children(COLUMNS.map(([k, label]) =>
       v_flex().id(`col:${k}`).flex_1().min_w(150).h_full().gap(6)
         .child(sans(11, k === "needs" && g[k].length ? t.accent : t.dim, `${label} ${g[k].length || ""}`).font_semibold())

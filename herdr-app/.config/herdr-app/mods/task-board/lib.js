@@ -88,3 +88,24 @@ export function toggleTab({ spaces, panes, focused, from, mod }) {
   return { steps: space ? go(space.id, tab) : [["tab.new", { mod, name: "Tasks" }]], from: here };
 }
 const at = (f) => ({ space: f.space, tab: f.tab });
+
+// the newest step in a Claude Code JSONL tail: its words, else the tool it is running and what for
+export function lastActivity(text) {
+  const lines = String(text ?? "").split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    let o; try { o = JSON.parse(lines[i]); } catch { continue; }
+    if (o?.type !== "assistant") continue;
+    const parts = o.message?.content ?? [];
+    const words = parts.filter((p) => p?.type === "text" && p.text?.trim()).map((p) => p.text).join(" ");
+    if (words) return words;
+    const tool = parts.filter((p) => p?.type === "tool_use").pop();
+    if (tool) { const a = tool.input ?? {}; return `${tool.name}: ${a.description ?? a.command ?? a.file_path ?? a.pattern ?? a.prompt ?? ""}`.trim(); }
+  }
+  return null;
+}
+
+// leads that run with no pane show nowhere in the sidebar; each gets a tab once (asked: terminals already sent)
+export function leadsToKeep(tasks, terms, panes, asked) {
+  return tasks.map((t) => ({ task: t.id, terminal: t.lead?.terminal })).filter(({ terminal }) =>
+    terminal && terms[terminal]?.state === "live" && !panes.some((p) => p.terminal === terminal) && !asked.has(terminal));
+}
