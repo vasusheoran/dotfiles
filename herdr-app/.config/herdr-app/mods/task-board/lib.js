@@ -9,9 +9,10 @@ export function column(c, { term, pr } = {}) {
   if (c.gate) return "needs";
   if (c.state === "done") return "done";
   if (c.state === "parked") return "parked";
-  if (pr === "MERGED") return "done";
   if (c.state === "queued" || (!c.terminal && !c.session)) return "queued";
   const alive = term && term.state === "live";
+  // a merged PR finishes the card only once its session stops working: a card can land one PR and start the next
+  if (pr === "MERGED" && !(alive && term.status === "working")) return "done";
   if (alive && term.status === "blocked") return "needs";
   if (alive && term.status === "working") return "working";
   if (c.pr && pr === "OPEN") return "review";

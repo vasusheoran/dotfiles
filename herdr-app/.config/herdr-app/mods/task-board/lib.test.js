@@ -325,3 +325,9 @@ test("nextLeads puts epics before P1 cards, so a long list of cards cannot push 
   assert.equal(nextLeads(items, [])[0].number, 2);
   assert.equal(nextLeads(items, []).length, 10);
 });
+
+test("a merged PR does not finish a card whose session is still working on more", () => {
+  assert.equal(column(card({ pr: "https://x/pull/1" }), { term: live("working"), pr: "MERGED" }), "working");
+  assert.equal(column(card({ pr: "https://x/pull/1" }), { term: live("done"), pr: "MERGED" }), "done");
+  assert.equal(column(card({ pr: "https://x/pull/1" }), { term: null, pr: "MERGED" }), "done");
+});
