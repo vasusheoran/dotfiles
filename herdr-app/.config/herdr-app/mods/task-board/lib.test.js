@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -368,4 +368,29 @@ test("moveSel starts on the first card that needs you, else the first card, else
   assert.deepEqual(moveSel([1, 0, 0, 0, 0], null, "down"), { col: 0, row: 0 });
   assert.deepEqual(moveSel([0, 0, 0, 0, 0], null, "down"), { col: -1, row: 0 });
   assert.deepEqual(moveSel(COUNTS, { col: 0, row: 5 }, "down"), { col: 0, row: 1 });
+});
+
+test("a session stuck at a prompt shows Needs you even when its PR merged", () => {
+  assert.equal(column(card({ pr: "https://x/pull/1" }), { term: live("blocked"), pr: "MERGED" }), "needs");
+});
+
+test("findSel finds the selected card by id wherever it moved, and nothing when it is gone", () => {
+  const ids = [["c1"], [], ["lead", "c2"], [], []];
+  assert.deepEqual(findSel(ids, "c2"), { col: 2, row: 1 });
+  assert.deepEqual(findSel(ids, "lead"), { col: 2, row: 0 });
+  assert.equal(findSel(ids, "c9"), null);
+  assert.equal(findSel(ids, null), null);
+});
+
+test("keyMark splits a button label around the letter its key types, or adds the key when the label lacks it", () => {
+  assert.deepEqual(keyMark("Approve", "a"), ["", "A", "pprove", ""]);
+  assert.deepEqual(keyMark("Peek", "p"), ["", "P", "eek", ""]);
+  assert.deepEqual(keyMark("Decline", "d"), ["", "D", "ecline", ""]);
+  assert.deepEqual(keyMark("Tell", "r"), ["Tell", "", "", "r"]);
+  assert.deepEqual(keyMark("Status", null), ["Status", "", "", ""]);
+});
+
+test("fullText turns a markdown table into one line per row, cells joined by ·, with no divider row", () => {
+  assert.equal(fullText("Finish line:\n\n| Part | State |\n|---|---|\n| 1. Linux release | In progress |\n| 2. iOS | Done |"),
+    "Finish line:\nPart · State\n1. Linux release · In progress\n2. iOS · Done");
 });

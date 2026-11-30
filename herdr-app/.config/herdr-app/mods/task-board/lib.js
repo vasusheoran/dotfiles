@@ -11,9 +11,9 @@ export function column(c, { term, pr } = {}) {
   if (c.state === "parked") return "parked";
   if (c.state === "queued" || (!c.terminal && !c.session)) return "queued";
   const alive = term && term.state === "live";
+  if (alive && term.status === "blocked") return "needs";
   // a merged PR finishes the card only once its session stops working: a card can land one PR and start the next
   if (pr === "MERGED" && !(alive && term.status === "working")) return "done";
-  if (alive && term.status === "blocked") return "needs";
   if (alive && term.status === "working") return "working";
   if (c.pr && pr === "OPEN") return "review";
   return "stalled";
@@ -245,7 +245,9 @@ export function gateCommands(text) {
 // a message to read in full: its lines kept, link targets and markdown marks dropped, blank lines folded, at most 600 characters
 export function fullText(text) {
   return String(text ?? "").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\*\*|`/g, "")
-    .split("\n").map((l) => l.trimEnd()).filter((l) => l.trim()).join("\n").slice(0, 600);
+    .split("\n").map((l) => l.trimEnd()).filter((l) => l.trim() && !/^\s*\|?[\s:|-]+\|[\s:|-]*$/.test(l))
+    .map((l) => (/^\s*\|.*\|\s*$/.test(l) ? l.trim().slice(1, -1).split("|").map((c) => c.trim()).join(" · ") : l))
+    .join("\n").slice(0, 600);
 }
 
 // the board's keys; the bare-key ones act only while no text box has the keyboard
@@ -265,4 +267,18 @@ export function moveSel(counts, cur, dir) {
   if (dir === "up") return row === 0 ? { col: -1, row: 0 } : { col: cur.col, row: row - 1 };
   const next = dir === "right" ? filled.find((i) => i > cur.col) : [...filled].reverse().find((i) => i < cur.col);
   return next === undefined ? { col: cur.col, row } : { col: next, row: Math.min(row, counts[next] - 1) };
+}
+
+// where the card with this id sits now, as {col, row} over each column's card ids; null when it is gone
+export function findSel(ids, id) {
+  if (!id) return null;
+  for (let col = 0; col < ids.length; col++) { const row = ids[col].indexOf(id); if (row >= 0) return { col, row }; }
+  return null;
+}
+
+// a button label split as [before, the key's letter, after, key shown apart]: the letter is marked, or the key is added
+export function keyMark(label, key) {
+  const i = key ? label.toLowerCase().indexOf(key.toLowerCase()) : -1;
+  if (!key) return [label, "", "", ""];
+  return i < 0 ? [label, "", "", key] : [label.slice(0, i), label[i], label.slice(i + 1), ""];
 }
