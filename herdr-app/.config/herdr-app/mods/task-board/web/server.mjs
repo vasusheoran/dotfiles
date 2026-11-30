@@ -8,7 +8,8 @@ import { readFileSync, writeFileSync, mkdirSync, createReadStream, statSync } fr
 import { homedir } from "node:os";
 import { join, dirname, extname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { actArgs, safeFile, hashPass, checkPass, Sessions, originOk, peerOk } from "./guard.js";
+import { pipeline } from "node:stream";
+import { actArgs, safeFile, hashPass, checkPass, Sessions, originOk, peerOk, clientAddr, safeHref } from "./guard.js";
 import { columns, gateLinks, gateCommands, headline, lastAnswer, leadState, lastActivity, whyText, fullText, logPath,
   nextLeads, stuckEpics, epicSubs, EPICS_QUERY } from "../lib.js";
 
@@ -27,7 +28,7 @@ function send(res, code, data, type = "application/json") {
   res.end(type === "application/json" ? JSON.stringify(data) : data);
 }
 
-export async function start({ host = "192.168.29.140", port = 8770, allow = ["192.168.29.155", "127.0.0.1"], home = homedir(),
+export async function start({ host = "192.168.29.140", port = 8770, allow = ["192.168.29.155", "192.168.29.140", "127.0.0.1"], home = homedir(),
   passFile = join(homedir(), ".config", "task-board-web", "pass.hash"), roots = [join(homedir(), "workspace"), join(homedir(), "handoffs")],
   path = [join(homedir(), ".local", "bin"), "/opt/homebrew/bin", join(homedir(), ".local", "share", "fnm", "aliases", "default", "bin"), "/usr/local/bin", "/usr/bin", "/bin"].join(":") } = {}) {
   const env = { ...process.env, PATH: path, HOME: home }, sessions = new Sessions();
@@ -47,11 +48,11 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
     const [ts, tm] = await Promise.all([tasks(), terms()]);
     return { at: Date.now(), tasks: await Promise.all(ts.map(async (t) => {
       const g = columns(t, { terms: tm, prs: {} });
-      const gateOf = (x) => (x ? { kind: x.kind, text: x.text, at: x.at, headline: headline(x.text), links: gateLinks(x.text), commands: gateCommands(x.text) } : null);
+      const gateOf = (x) => (x ? { kind: x.kind, text: x.text, at: x.at, headline: headline(x.text), links: gateLinks(x.text).map((l) => ({ label: l.label, href: safeHref(l.url) })).filter((l) => l.href), commands: gateCommands(x.text) } : null);
       const card = async (c) => {
         const words = c.id === "lead" ? null : await said(t.cwd, c.session);
         return { id: c.id, title: c.title, issue: c.issue ?? null, col: c.col, terminal: c.terminal ?? null, name: tm[c.terminal]?.name ?? null,
-          now: words ? whyText(words, "") : "", lastAnswer: lastAnswer(c), note: c.note ?? null, pr: c.pr ?? null,
+          now: words ? whyText(words, "") : "", lastAnswer: lastAnswer(c), note: c.note ?? null, pr: /^https:\/\//i.test(c.pr ?? "") ? c.pr : null,
           gate: gateOf(c.gate) };
       };
       const lead = tm[t.lead?.terminal], leadSaid = await said(t.cwd, t.lead?.session);
@@ -66,16 +67,15 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
     try {
       if (!peerOk(req.socket.remoteAddress, allow)) { res.writeHead(403); return res.end(); }
       const url = new URL(req.url, "http://x"), signedIn = sessions.valid(cookies(req).tb_session);
-      const pageHost = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "");
+      const pageHost = String(req.headers.host ?? "");
       if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) return send(res, 200, readFileSync(join(here, "page.html")), "text/html; charset=utf-8");
       if (req.method === "POST" && !originOk(req.headers.origin, pageHost)) return send(res, 403, { error: "this action has to come from the board page" });
       if (req.method === "POST" && url.pathname === "/api/login") {
-        const who = String(req.headers["x-forwarded-for"] ?? req.socket.remoteAddress).split(",")[0].trim(), b = await body(req);
+        const who = clientAddr(req.headers, req.socket.remoteAddress), b = await body(req);
         if (!sessions.tryLogin(who)) return send(res, 429, { error: "too many tries; wait 15 minutes" });
         let stored = ""; try { stored = readFileSync(passFile, "utf8").trim(); } catch {}
         if (!checkPass(b?.pass ?? "", stored)) return send(res, 403, { error: "wrong passphrase" });
-        const secure = req.headers["x-forwarded-proto"] === "https" ? "; Secure" : "";
-        res.setHeader("set-cookie", `tb_session=${sessions.create()}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${30 * 24 * 3600}${secure}`);
+        res.setHeader("set-cookie", `tb_session=${sessions.create()}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${30 * 24 * 3600}; Secure`);
         return send(res, 200, { ok: true });
       }
       if (!signedIn) return send(res, 401, { error: "sign in first" });
@@ -95,7 +95,8 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
         return send(res, r.code === 0 ? 200 : 502, r.stdout, "text/plain; charset=utf-8");
       }
       if (req.method === "POST" && url.pathname === "/api/act") {
-        const args = actArgs(await body(req));
+        const b = await body(req), args = actArgs(b);
+        if (args?.[0] === "new" && !(await tasks()).some((t) => t.cwd === b.cwd)) return send(res, 400, { error: "a new task starts where an open task runs" });
         if (!args) return send(res, 400, { error: "the phone cannot do that" });
         const r = await run("work", ["task", ...args], env);
         return send(res, r.code === 0 ? 200 : 409, { ok: r.code === 0, out: r.stdout.trim(), error: r.stderr.trim().split("\n").pop() ?? "" });
@@ -106,16 +107,17 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
         const size = statSync(real).size, type = TYPES[extname(real).toLowerCase()] ?? "application/octet-stream";
         const m = String(req.headers.range ?? "").match(/^bytes=(\d*)-(\d*)$/);
         if (m && (m[1] || m[2])) { // Safari plays video only with byte ranges
-          const from = m[1] ? Number(m[1]) : size - Number(m[2]), to = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+          const from = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2])), to = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
           if (from > to || from >= size) { res.writeHead(416, { "content-range": `bytes */${size}` }); return res.end(); }
-          res.writeHead(206, { "content-type": type, "content-range": `bytes ${from}-${to}/${size}`, "accept-ranges": "bytes", "content-length": to - from + 1 });
-          return createReadStream(real, { start: from, end: to }).pipe(res);
+          res.writeHead(206, { "content-type": type, "content-security-policy": "sandbox", "content-range": `bytes ${from}-${to}/${size}`, "accept-ranges": "bytes", "content-length": to - from + 1 });
+          return pipeline(createReadStream(real, { start: from, end: to }), res, () => {});
         }
-        res.writeHead(200, { "content-type": type, "accept-ranges": "bytes", "content-length": size });
-        return createReadStream(real).pipe(res);
+        // sandboxed: an HTML or SVG file from the workspace must not run script as the board
+        res.writeHead(200, { "content-type": type, "content-security-policy": "sandbox", "accept-ranges": "bytes", "content-length": size });
+        return pipeline(createReadStream(real), res, () => {});
       }
       send(res, 404, { error: "not found" });
-    } catch (e) { send(res, 500, { error: String(e?.message ?? e) }); }
+    } catch (e) { if (res.headersSent) res.destroy(); else send(res, 500, { error: String(e?.message ?? e) }); }
   });
   await new Promise((r) => srv.listen(port, host, r));
   return srv;

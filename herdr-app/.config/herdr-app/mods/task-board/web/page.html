@@ -53,7 +53,6 @@ input[type=password]{min-height:48px;border-radius:12px;border:1px solid var(--l
 const STATUS_ASK = "Status? Reply in at most 3 short lines: what is done, what you are doing, what is next.";
 const S = { data: null, at: 0, task: null, view: "board", card: null, screen: null, next: null, nextOpen: false, draft: "", busy: false, signedIn: true };
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const fileUrl = (u) => (/^~?\//.test(u) ? "/file?p=" + encodeURIComponent(u) : u);
 const task = () => S.data?.tasks.find((t) => t.id === S.task);
 const allCards = (t) => (t ? [...t.needs, ...t.working, ...t.rest] : []);
 const card = () => allCards(task()).find((x) => x.id === S.card);
@@ -71,7 +70,8 @@ async function load() {
     if (r.status === 401) { S.signedIn = false; return render(); }
     if (!r.ok) throw new Error(String(r.status));
     S.data = await r.json(); S.at = Date.now(); S.signedIn = true;
-    if (!S.data.tasks.some((t) => t.id === S.task)) S.task = (S.data.tasks.find((t) => t.needs.length) ?? S.data.tasks[0])?.id ?? null;
+    // card ids repeat across tasks, so a closed task never hands its open card to another task
+    if (!S.data.tasks.some((t) => t.id === S.task)) { S.task = (S.data.tasks.find((t) => t.needs.length) ?? S.data.tasks[0])?.id ?? null; if (S.card) { S.card = null; S.view = "board"; } }
   } catch { /* no connection: keep the last data; the stamp turns amber */ }
   render();
 }
@@ -131,7 +131,7 @@ function findIn(name) {
 
 function detail(t, c) {
   const g = c.gate, q = g?.kind === "question";
-  const links = (g?.links ?? []).map((l) => `<a class="lk" href="${esc(fileUrl(l.url))}" target="_blank" rel="noopener">${/\.(mp4|mov|webm)$/i.test(l.url) ? "▶" : "↗"} ${esc(l.label)}</a>`).join("");
+  const links = (g?.links ?? []).map((l) => `<a class="lk" href="${esc(l.href)}" target="_blank" rel="noopener">${/\.(mp4|mov|webm)$/i.test(l.href) ? "▶" : "↗"} ${esc(l.label)}</a>`).join("");
   const cmds = (g?.commands ?? []).map((x) => `<div class="cmd"><code>${esc(x)}</code><button class="lk" data-copy="${esc(x)}">Copy</button></div>`).join("");
   const hint = g ? (q ? "Your answer" : "A note for Approve, a reason for Decline, or a question") : "Tell this session something";
   return `<main><button class="back" data-back>‹ Board</button>
@@ -196,13 +196,14 @@ function render() {
     };
     return;
   }
-  const t = task(), c = card(), keep = document.getElementById("box")?.value;
+  // typed text stays only on the same view and card, so a note never moves to another recipient
+  const t = task(), c = card(), here = S.view + "/" + S.card, keep = S.boxFor === here ? document.getElementById("box")?.value : null;
   if ((S.view === "card" || S.view === "screen") && !c) { S.view = "board"; S.card = null; }
   const body = { card: () => detail(t, c), screen: () => screen(c), lead: () => lead(t), next, new: () => newTask(t) }[S.view]?.() ?? board(t);
   const tab = ["lead", "next"].includes(S.view) ? S.view : "board";
   app.innerHTML = header(t) + body + `<nav>${[["board", "▤", "Board"], ["lead", "◎", "Lead"], ["next", "⌕", "Next"]]
     .map(([v, i, l]) => `<button class="${tab === v ? "on" : ""}" data-nav="${v}"><b>${i}</b>${l}</button>`).join("")}</nav>`;
-  const box = document.getElementById("box"); if (box && keep != null) box.value = keep;
+  const box = document.getElementById("box"); if (box && keep != null) box.value = keep; S.boxFor = S.view + "/" + S.card;
   if (S.busy) document.querySelectorAll("[data-do],[data-lead],[data-new]").forEach((b) => (b.disabled = true));
 }
 

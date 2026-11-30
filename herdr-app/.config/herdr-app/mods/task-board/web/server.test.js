@@ -3,6 +3,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, realpathSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { start } from "./server.mjs";
@@ -12,12 +13,13 @@ const dir = realpathSync(mkdtempSync(join(tmpdir(), "tbw-"))), bin = join(dir, "
 const TASKS = [{ id: "device-apps", line: "Device apps", cwd: ws, state: "open", finish: "Epic 12 done",
   lead: { terminal: "t1", session: "s-lead", gate: { kind: "finish", text: "Done when Epic 12 has only owner steps left.", at: "y#2" }, decisions: [] },
   cards: [{ id: "c2", title: "iOS 1.6.1", issue: "o/r#1207", state: "started", terminal: "t2", session: "s-c2",
-    gate: { kind: "publish", text: "Submit iOS 1.6.1 to App Review? See https://github.com/o/r/issues/1296 and run `gh workflow run ios-release.yml`.", at: "x#1" },
+    gate: { kind: "publish", text: "Submit iOS 1.6.1 to App Review? See https://github.com/o/r/issues/1296 and [x](javascript:alert(1)) and run `gh workflow run ios-release.yml`.", at: "x#1" }, pr: "javascript:alert(1)",
     decisions: [{ kind: "question", text: "Q?", answer: "test flight has 1.6.1", at: "2026-11-30T15:56:03Z" }] }] }];
 let srv, base, host;
 
 before(async () => {
   mkdirSync(bin); mkdirSync(join(ws, "reels"), { recursive: true }); writeFileSync(join(ws, "reels", "r1.mp4"), "0123456789");
+  writeFileSync(join(ws, "page.html"), "<script>fetch('/api/act')</script>"); writeFileSync(join(ws, "locked.txt"), "x"); chmodSync(join(ws, "locked.txt"), 0);
   const fake = (name, body) => { writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> "${log}"\n${body}\n`); chmodSync(join(bin, name), 0o755); };
   fake("work", `[ "$2" = ls ] && cat "${join(dir, "tasks.json")}"; exit 0`);
   fake("hc", `case "$1" in ls) echo '{"terminals":[{"address":"t1","name":"device-apps-lead","state":"live","status":"idle"},{"address":"t2","name":"device-apps-c2","state":"live","status":"working"}]}';; read) echo "screen of $2";; esac`);
@@ -85,4 +87,35 @@ test("Next lists what can be led, with a ready-made task line, and the epics wit
   assert.equal(n.items[0].counts, "1 ready");
   assert.deepEqual(n.stuck.map((x) => [x.number, x.why]), [[13, "all 1 cards closed"]]);
   assert.equal((await fetch(base + "/api/next")).status, 401);
+});
+
+test("a byte range longer than the file, or a file it cannot read, gets an answer and the server keeps running", async () => {
+  const cookie = await login(), f = (p, h = {}) => fetch(base + "/file?p=" + encodeURIComponent(join(ws, p)), { headers: { cookie, ...h } });
+  const r = await f("reels/r1.mp4", { range: "bytes=-99" });
+  assert.equal(r.status, 206); assert.equal(await r.text(), "0123456789");
+  await f("locked.txt").then((x) => x.text()).catch(() => null);
+  assert.equal((await fetch(base + "/api/state", { headers: { cookie } })).status, 200, "still up");
+});
+
+test("an HTML page from the workspace opens sandboxed, so its script cannot act as the board", async () => {
+  const r = await fetch(base + "/file?p=" + encodeURIComponent(join(ws, "page.html")), { headers: { cookie: await login() } });
+  assert.match(r.headers.get("content-security-policy") ?? "", /sandbox/);
+});
+
+test("links the state hands the page are safe to open, and a new task starts only where an open task runs", async () => {
+  const cookie = await login();
+  const s = await (await fetch(base + "/api/state", { headers: { cookie } })).json();
+  for (const t of s.tasks) for (const c of [...t.needs, ...t.working, ...t.rest]) {
+    for (const l of c.gate?.links ?? []) assert.match(l.href, /^(https:|\/file\?p=)/);
+    if (c.pr) assert.match(c.pr, /^https:/);
+  }
+  assert.equal((await post("/api/act", { action: "new", text: "x", cwd: "/" }, { cookie })).status, 400);
+  assert.equal((await post("/api/act", { action: "new", text: "x", cwd: ws }, { cookie })).status, 200);
+});
+
+test("the session cookie is always Secure, and the Origin is checked against Host only", async () => {
+  const r = await post("/api/login", { pass: "open sesame" }, { "x-real-ip": "10.9.9.9" });
+  assert.match(r.headers.get("set-cookie"), /Secure/);
+  const cookie = await login();
+  assert.equal((await post("/api/act", { action: "send", task: "device-apps", card: "c2", text: "x" }, { cookie, origin: "https://evil.example", "x-forwarded-host": "evil.example" })).status, 403);
 });
