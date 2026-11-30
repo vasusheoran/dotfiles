@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, notify, theme, home } from "herdr";
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting } from "./lib.js";
+import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000;
@@ -170,6 +170,28 @@ export default class TaskBoard extends View {
       .when(!!text, (e) => e.child(sans(12, t.foreground, text).w_full().when(!open, (x) => x.max_h(36).overflow_hidden())));
   }
 
+  // Next lead: read the Zaksha board, offer what to lead next; a pick fills the new-task box to edit and start
+  findNext(cx) {
+    this.next = { state: "loading", items: [] }; cx.notify();
+    exec("gh", ["project", "item-list", "1", "--owner", "zakshahq", "-L", "1000", "--format", "json"], { timeout: 60000 }).then((r) => {
+      try { this.next = { state: "ready", items: nextLeads(JSON.parse(r.stdout).items, this.tasks) }; }
+      catch { this.next = { state: "error", items: [], why: String(r?.stderr ?? "").trim().split("\n").pop() || "gh project item-list failed" }; }
+      cx.notify();
+    });
+  }
+
+  nextList(t) {
+    const n = this.next;
+    return v_flex().id("next").w_full().px(10).pb(8).gap(4)
+      .child(h_flex().w_full().items_center().child(sans(11, t.dim, n.state === "loading" ? "Reading the board…" : n.state === "error" ? n.why : n.items.length ? "Pick one to lead" : "Nothing open to lead").flex_1())
+        .child(this.btn(t, "next:close", "×", () => { this.next = null; })))
+      .children(n.items.map((x, i) => v_flex().id(`next:${i}`).w_full().p(6).gap(2).rounded(5).border_1().border_color(t.border).bg(t.raised).cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { this.newTask.set_value(x.line); this.newTask.focus(); this.next = null; cx.notify(); })
+        .child(sans(12, t.foreground, x.title).w_full().max_h(34).overflow_hidden())
+        .child(mono(10, t.dim, `${x.status}${x.priority ? ` · ${x.priority}` : ""} · #${x.number}`))));
+  }
+
   // the reply input, with a way out
   replyBox(t) {
     return h_flex().w_full().gap(4).items_center()
@@ -211,16 +233,20 @@ export default class TaskBoard extends View {
   render() {
     if (this.opener) return div();
     const t = theme(), tk = this.tasks.find((x) => x.id === this.sel), terms = this.terms();
-    const list = v_flex().w(240).flex_none().h_full().border_r(1).border_color(t.border).bg(t.chrome)
-      .child(sans(13, t.foreground, "Tasks").font_semibold().px(12).pt(10).pb(6))
-      .child(div().px(10).pb(8).child(Input.new(this.newTask).w_full().h(30).px(8).rounded(6).border_1().border_color(t.border).bg(t.background).text_size(12)))
+    const folded = !!this.folded, fold = this.btn(t, "fold", folded ? "»" : "«", () => { this.folded = !folded; });
+    const list = v_flex().w(folded ? 44 : 240).flex_none().h_full().border_r(1).border_color(t.border).bg(t.chrome)
+      .child(folded ? div().p(8).child(fold) : h_flex().w_full().gap(6).items_center().px(12).pt(10).pb(6)
+        .child(sans(13, t.foreground, "Tasks").font_semibold().flex_1())
+        .child(this.btn(t, "next", "Next lead", (cx) => this.findNext(cx))).child(fold))
+      .when(!folded, (e) => e.child(div().px(10).pb(8).child(Input.new(this.newTask).w_full().h(30).px(8).rounded(6).border_1().border_color(t.border).bg(t.background).text_size(12))))
+      .when(!folded && !!this.next, (e) => e.child(this.nextList(t)))
       .child(v_flex().id("tasks").w_full().flex_1().min_h(0).overflow_y_scrollbar().children(this.tasks.map((x) => {
         const badge = taskBadge(Object.values(this.groups(x)).flat().map((c) => c.col)), dot = { needs: t.accent, stalled: t.blocked, working: t.working }[badge] ?? t.dim;
-        return h_flex().id(`task:${x.id}`).w_full().px(12).py(7).gap(8).items_center().cursor_pointer().when(x.id === this.sel, (e) => e.bg(t.selected))
+        return h_flex().id(`task:${x.id}`).w_full().px(folded ? 18 : 12).py(7).gap(8).items_center().cursor_pointer().when(x.id === this.sel, (e) => e.bg(t.selected))
           .on_click((_e, cx) => { this.sel = x.id; this.reply = null; cx.notify(); })
-          .child(div().size(8).flex_none().rounded(4).bg(dot)).child(sans(12, t.foreground, x.line).flex_1().min_w(0).truncate());
+          .child(div().size(8).flex_none().rounded(4).bg(dot)).when(!folded, (e) => e.child(sans(12, t.foreground, x.line).flex_1().min_w(0).truncate()));
       })))
-      .when(!!(this.flash || this.err), (e) => e.child(sans(11, this.err ? t.blocked : t.working, this.err || this.flash).px(12).py(6)));
+      .when(!folded && !!(this.flash || this.err), (e) => e.child(sans(11, this.err ? t.blocked : t.working, this.err || this.flash).px(12).py(6)));
     if (!tk) return h_flex().size_full().bg(t.background).text_color(t.foreground).child(list).child(div().p(20).child(sans(13, t.muted, this.err || "No open task. Type one on the left.")));
     const g = this.groups(tk), lead = terms[tk.lead?.terminal], leadWhy = this.why[`${tk.id}/lead`]?.text ?? "";
     const header = v_flex().w_full().flex_none().px(14).py(10).gap(6).border_b(1).border_color(t.border)

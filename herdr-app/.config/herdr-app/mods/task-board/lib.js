@@ -146,3 +146,16 @@ export function newlyWaiting(prev, now) {
   if (!prev) return [];
   return Object.keys(now).filter((k) => prev[k] !== now[k]);
 }
+
+// what to lead next, from the Zaksha board's items: open epics, and Ready P0/P1 cards; none an open task already names
+const STATUS_RANK = { "In progress": 0, Ready: 1, "Needs answer": 2 };
+const prio = (p) => (/^P\d$/.test(p ?? "") ? Number(p[1]) : 9);
+export function nextLeads(items, tasks, max = 8) {
+  const named = (c) => tasks.some((t) => t.line.includes(`${c.repository}#${c.number}`) || t.line.includes(c.url));
+  return items.filter((i) => i.content?.number && i.status in STATUS_RANK && !named(i.content)
+      && (/^Epic \d+:/.test(i.content.title) || (i.status === "Ready" && prio(i.priority) <= 1)))
+    .sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] || prio(a.priority) - prio(b.priority))
+    .slice(0, max)
+    .map((i) => ({ number: i.content.number, title: i.content.title, status: i.status, priority: i.priority ?? "",
+      line: `${i.content.title} (${i.content.repository}#${i.content.number})` }));
+}

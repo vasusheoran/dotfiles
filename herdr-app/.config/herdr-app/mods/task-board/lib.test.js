@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -210,4 +210,27 @@ test("newlyWaiting names the gates that opened since the last look; the first lo
   assert.deepEqual(newlyWaiting(before, before), []);
   assert.deepEqual(newlyWaiting(before, { "a/c1": "t1", "a/lead": "t3", "b/c2": "t4" }), ["a/lead", "b/c2"]);
   assert.deepEqual(newlyWaiting(before, {}), []);
+});
+
+const item = (title, status, priority, number, repository = "zakshahq/kuchbhi") =>
+  ({ status, priority, content: { title, number, repository, url: `https://github.com/${repository}/issues/${number}` } });
+
+test("nextLeads offers open epics and urgent Ready cards: in progress first, then by priority", () => {
+  const items = [
+    item("Epic 09: Reels round 1", "Ready", "P1", 9),
+    item("Epic 11: Filtering categories", "In progress", "P2", 11),
+    item("Epic 15: One source of truth", "Backlog", null, 15),
+    item("Epic 01: Launch", "Done", "P1", 1),
+    item("Fix login loop", "Ready", "P0", 50),
+    item("Polish footer", "Ready", "P2", 51),
+    item("Epic 07: Pricing truth", "Needs answer", null, 7),
+  ];
+  assert.deepEqual(nextLeads(items, []).map((x) => x.number), [11, 50, 9, 7]);
+  assert.equal(nextLeads(items, [])[0].line, "Epic 11: Filtering categories (zakshahq/kuchbhi#11)");
+});
+
+test("nextLeads leaves out what an open task already names", () => {
+  const items = [item("Epic 09: Reels round 1", "Ready", "P1", 9), item("Epic 11: Filtering", "In progress", "P2", 11)];
+  assert.deepEqual(nextLeads(items, [{ line: "lead zakshahq/kuchbhi#11 to done" }]).map((x) => x.number), [9]);
+  assert.deepEqual(nextLeads(items, [{ line: "reels https://github.com/zakshahq/kuchbhi/issues/9" }]).map((x) => x.number), [11]);
 });
