@@ -283,10 +283,10 @@ export function keyMark(label, key) {
   return i < 0 ? [label, "", "", key] : [label.slice(0, i), label[i], label.slice(i + 1), ""];
 }
 
-// archived tasks, newest first; closedAt is the last decision on the lead or any card
+// archived and stopped tasks, newest first; closedAt is when task.sh closed it, else the last decision, else when it started
 export function closedTasks(list) {
   const last = (t) => [...(t.lead?.decisions ?? []), ...(t.cards ?? []).flatMap((c) => c.decisions ?? [])].map((d) => d.at).sort().pop() ?? "";
-  return (list ?? []).filter((t) => t.state === "closed").map((t) => ({ ...t, closedAt: last(t) }))
+  return (list ?? []).filter((t) => t.state === "closed" || t.state === "stopped").map((t) => ({ ...t, closedAt: t.closed ?? (last(t) || t.created) ?? "" }))
     .sort((a, b) => b.closedAt.localeCompare(a.closedAt));
 }
 

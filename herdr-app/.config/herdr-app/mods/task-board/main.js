@@ -51,7 +51,9 @@ export default class TaskBoard extends View {
     this.readClosed(cx);
     const r = await task(["ls"]);
     if (r?.code !== 0) { this.err = String(r?.stderr ?? "").trim().split("\n").pop() || "work task ls failed"; return cx.notify(); }
-    try { this.tasks = JSON.parse(r.stdout).filter((t) => t.state === "open").sort((a, b) => String(b.created).localeCompare(String(a.created))); this.err = ""; }
+    try { const all = JSON.parse(r.stdout); this.stopped = all.filter((t) => t.state === "stopped"); this.closed = closedTasks([...(this.archive ?? []), ...this.stopped]);
+      if (this.sel && all.every((t) => t.id !== this.sel || t.state !== "open") && !this.closed.some((t) => t.id === this.sel)) this.closedAt = 0; // just closed: read the archive now
+      this.tasks = all.filter((t) => t.state === "open").sort((a, b) => String(b.created).localeCompare(String(a.created))); this.err = ""; }
     catch { this.err = "work task ls: not JSON"; }
     if (!this.tasks.some((t) => t.id === this.sel) && !(this.closed ?? []).some((t) => t.id === this.sel)) this.pickTask(this.tasks[0]?.id ?? null);
     this.keepLeads();
@@ -68,7 +70,7 @@ export default class TaskBoard extends View {
     if (this.closedBusy || Date.now() - (this.closedAt ?? 0) < 60_000) return;
     this.closedBusy = true; this.closedAt = Date.now();
     exec("sh", ["-c", 'cat "$1"/archive/*.json 2>/dev/null | jq -s . 2>/dev/null || echo "[]"', "sh", `${home()}/handoffs/tasks`])
-      .then((r) => { try { this.closed = closedTasks(JSON.parse(r.stdout)); } catch {} this.closedBusy = false; cx.notify(); })
+      .then((r) => { try { this.archive = JSON.parse(r.stdout); this.closed = closedTasks([...this.archive, ...(this.stopped ?? [])]); } catch {} this.closedBusy = false; cx.notify(); })
       .catch(() => { this.closedBusy = false; });
   }
 
@@ -282,7 +284,7 @@ export default class TaskBoard extends View {
   // a closed task: when it closed and what was decided on the lead, read-only
   closedStrip(t, tk) {
     return v_flex().w_full().gap(4).p(6).rounded(6).border_1().border_color(t.border)
-      .child(mono(11, t.dim, `Closed · ${tk.closedAt.replace("T", " ").slice(0, 16)}`))
+      .child(mono(11, t.dim, `${tk.state === "stopped" ? "Stopped" : "Closed"}${tk.closedAt ? ` · ${tk.closedAt.replace("T", " ").slice(0, 16)}` : ""}`))
       .children(decisionLines(tk.lead).map((l) => sans(11, t.muted, l).w_full().truncate()));
   }
 
@@ -381,7 +383,7 @@ export default class TaskBoard extends View {
     const tag = c.col === "stalled" || c.col === "parked" ? COL_TEXT[c.col] : c.issue ?? (c.reason ? "new" : "");
     const replying = c.id !== "lead" && this.reply?.task === tk.id && this.reply?.card === c.id, open = !!this.expanded?.[key], links = gateLinks(g?.text), long = !!g && headline(g.text) !== g.text.trim();
     const acts = [];
-    if (tk.state === "closed") return this.closedCard(t, tk, c, tag);
+    if (tk.state !== "open") return this.closedCard(t, tk, c, tag);
     if (c.terminal) acts.push(this.btn(t, `${key}:peek`, "Peek", () => run("terminal.peek", { terminal: c.terminal })));
     if (c.col === "queued") acts.push(this.btn(t, `${key}:start`, "Start now", (cx) => this.act(["card", "start", tk.id, c.id], `started ${c.id}`, cx)));
     if (g && !q) { acts.push(this.btn(t, `${key}:ok`, "Approve", (cx) => this.decide(key, "approve", tk, c, g, cx), true));
@@ -422,7 +424,7 @@ export default class TaskBoard extends View {
     const ask = shared(FOCUS_KEY);
     if (ask && ask !== this.focusSeen && Date.now() - ask < 3000) { this.focusSeen = ask; this.h.focus(); } // a fresh ask only: a board restored at start takes nothing
     const t = theme(), tk = this.tasks.find((x) => x.id === this.sel) ?? (this.closed ?? []).find((x) => x.id === this.sel), terms = this.terms();
-    const shut = tk?.state === "closed";
+    const shut = !!tk && tk.state !== "open";
     const folded = !!this.folded, fold = this.btn(t, "fold", folded ? "»" : "«", () => { this.folded = !folded; });
     const list = v_flex().w(folded ? 44 : 240).flex_none().h_full().border_r(1).border_color(t.border).bg(t.chrome)
       .child(folded ? div().p(8).child(fold) : h_flex().w_full().gap(6).items_center().px(12).pt(10).pb(6)
@@ -448,9 +450,9 @@ export default class TaskBoard extends View {
     const g = this.groups(tk), lead = terms[tk.lead?.terminal], leadWhy = this.why[`${tk.id}/lead`]?.text ?? "";
     const header = v_flex().w_full().flex_none().px(14).py(10).gap(6).border_b(1).border_color(t.border)
       .child(h_flex().w_full().gap(8).items_center().child(sans(15, t.foreground, tk.line).font_semibold().flex_1().min_w(0).truncate())
-        .child(this.btn(t, "stop", "Stop task", (cx) => this.act(["stop", tk.id], `stopped ${tk.id}`, cx))))
+        .when(!shut, (e) => e.child(this.btn(t, "stop", "Stop task", (cx) => this.act(["stop", tk.id], `stopped ${tk.id}`, cx)))))
       .child(this.finishLine(t, tk))
-      .when(!!this.mcp?.[tk.cwd]?.problems?.length, (e) => e.child(h_flex().w_full().gap(6).items_center()
+      .when(!shut && !!this.mcp?.[tk.cwd]?.problems?.length, (e) => e.child(h_flex().w_full().gap(6).items_center()
         .child(mono(10, t.blocked, "MCP down").flex_none())
         .child(sans(11, t.foreground, this.mcp[tk.cwd].problems.map((p) => `${p.name}: ${p.why}`).join(" · ")).flex_1().min_w(0).truncate())
         .child(this.btn(t, "mcp:recheck", this.mcp[tk.cwd].busy ? "Checking…" : "Recheck", (cx) => {

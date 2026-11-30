@@ -411,3 +411,10 @@ test("decisionLines says what the owner decided on a card, oldest first", () => 
   ] }), ["Q: Trim the line or slow the clip? → Trim the line", "publish: approved, swap 3 and 4", "pr: declined"]);
   assert.deepEqual(decisionLines({}), []);
 });
+
+test("closedTasks uses the close time task.sh records, keeps stopped tasks, and handles a task with no decisions", () => {
+  const a = { id: "a", line: "A", state: "closed", closed: "2026-11-30T15:53:00Z", lead: { decisions: [{ at: "2026-11-30T15:52:58Z" }] }, cards: [] };
+  const s = { id: "s", line: "S", state: "stopped", lead: { decisions: [] }, cards: [], created: "2026-11-30T17:00:00Z" };
+  const n = { id: "n", line: "N", state: "closed", lead: {}, cards: [] };
+  assert.deepEqual(closedTasks([a, s, n]).map((t) => [t.id, t.closedAt]), [["s", "2026-11-30T17:00:00Z"], ["a", "2026-11-30T15:53:00Z"], ["n", ""]]);
+});
