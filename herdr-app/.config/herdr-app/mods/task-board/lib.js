@@ -257,8 +257,49 @@ export function fullText(text) {
 // the board's keys; the bare-key ones act only while no text box has the keyboard
 const KEYS = { j: "down", down: "down", k: "up", up: "up", h: "left", left: "left", l: "right", right: "right",
   "]": "next-task", "[": "prev-task", enter: "peek", p: "peek", a: "approve", d: "decline", r: "reply", s: "status",
-  o: "open", n: "new", "shift-n": "next-lead", 0: "lead", f: "fold", "shift-r": "recheck", "shift-/": "help", "?": "help", escape: "escape" };
+  o: "open", n: "new", "shift-n": "next-lead", 0: "lead", f: "fold", "shift-r": "recheck", "shift-/": "help", "?": "help", escape: "escape",
+  "shift-l": "land" };
 export const keyAction = (keystroke) => KEYS[keystroke] ?? null;
+
+// Ready to land (kuchbhi#1429): PRs only the owner may land wait as landing asks (`work ask open`). The board shows them,
+// and Land asks the landing hook itself before it lands each one, so the hook's rules stay the only rules.
+const PASSED = ["SUCCESS", "SKIPPED", "NEUTRAL"];
+export const checksPass = (rollup) => Array.isArray(rollup) && rollup.every((c) => PASSED.includes(String(c.conclusion ?? c.state ?? "").toUpperCase()));
+const running = (rollup) => Array.isArray(rollup) && rollup.some((c) => !c.conclusion && !c.state);
+
+// one PR of an ask, as GitHub shows it now (views: "<repo>#<n>" -> gh pr view state, headRefOid, statusCheckRollup)
+function prStatus(p, v) {
+  if (p.progress === "landed" || v?.state === "MERGED") return ["landed", "landed"];
+  if (p.key === "b") return ["held", "held by you"];
+  if (!v) return ["reading", "reading GitHub…"];
+  if (v.state === "CLOSED") return ["closed", "the PR was closed"];
+  if (running(v.statusCheckRollup)) return ["running", "checks still running"];
+  if (!checksPass(v.statusCheckRollup)) return ["red", "checks did not pass"];
+  if (p.progress === "failed") return ["failed", p.reason || "the last try failed"];
+  if (v.headRefOid !== p.head) return ["moved", "new commits since the ask; the hook checks the diff"];
+  return ["ready", "checks passed"];
+}
+
+export function landView(ask, views) {
+  const prs = ask.prs.map((p) => { const ref = `${p.repo}#${p.pr}`, [status, why] = prStatus(p, views[ref]);
+    return { ref, repo: p.repo, pr: p.pr, url: `https://github.com/${p.repo}/pull/${p.pr}`, status, why }; });
+  const left = prs.filter((p) => p.status !== "landed" && p.status !== "held");
+  return { id: ask.id, title: ask.title, why: ask.why_you ?? "", ts: ask.ts, state: ask.state, after: ask.after_landing ?? [], prs,
+    landable: left.length > 0 && left.every((p) => ["ready", "moved", "failed"].includes(p.status)) };
+}
+
+// the PRs Land lands, in the batch's order: not landed, not held
+export const landSteps = (ask, views) => ask.prs.filter((p) => !["landed", "held"].includes(prStatus(p, views[`${p.repo}#${p.pr}`])[0]));
+
+// what the landing hook reads on stdin, for the one command the board will run
+export const hookInput = (repo, n, head, cwd) => JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Bash", cwd,
+  tool_input: { command: `gh pr merge ${n} --squash --match-head-commit ${head} -R ${repo} --delete-branch` } });
+
+export function hookVerdict(stdout) {
+  let o; try { o = JSON.parse(stdout)?.hookSpecificOutput; } catch {}
+  if (!o) return { ok: false, why: "the landing hook gave no verdict" };
+  return { ok: o.permissionDecision === "allow", why: String(o.permissionDecisionReason ?? "").replace(/^merge-green: /, "") };
+}
 
 // the selected card as {col, row} over the columns' card counts; col -1 is the lead strip
 export function moveSel(counts, cur, dir) {
