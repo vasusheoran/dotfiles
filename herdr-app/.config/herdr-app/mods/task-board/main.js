@@ -269,11 +269,11 @@ export default class TaskBoard extends View {
   }
 
   cardKey(a, tk, cx) {
-    const g = this.groups(tk), counts = COLS.map(([k]) => g[k].length);
+    const g = this.groups(tk), counts = COLUMNS.map(([k]) => g[k].length);
     if (["down", "up", "left", "right"].includes(a)) { this.cur = moveSel(counts, this.cur, a); return; }
     if (a === "lead") { this.cur = { col: -1, row: 0 }; return; }
     if (!this.cur) this.cur = moveSel(counts, null, "down");
-    const c = this.cur.col >= 0 ? g[COLS[this.cur.col][0]]?.[this.cur.row] : null, key = c ? `${tk.id}/${c.id}` : `${tk.id}/lead`;
+    const c = this.cur.col >= 0 ? g[COLUMNS[this.cur.col][0]]?.[this.cur.row] : null, key = c ? `${tk.id}/${c.id}` : `${tk.id}/lead`;
     const who = c ? c.id : "lead", gate = c ? c.gate : tk.lead?.gate, term = c ? c.terminal : tk.lead?.terminal;
     if (a === "peek" && term) run("terminal.peek", { terminal: term });
     else if ((a === "approve" || a === "decline") && gate && gate.kind !== "question") this.decide(key, a, tk, c ?? { id: "lead" }, gate, cx);
@@ -372,7 +372,7 @@ export default class TaskBoard extends View {
           this.mcp[tk.cwd].at = 0; this.readMcp(cx);
         }))))
       .child(this.leadStrip(t, tk, lead, leadWhy));
-    const pick = this.cur && this.cur.col >= 0 ? g[COLS[this.cur.col][0]]?.[this.cur.row] : null;
+    const pick = this.cur && this.cur.col >= 0 ? g[COLUMNS[this.cur.col][0]]?.[this.cur.row] : null;
     this.selKey = pick ? `${tk.id}/${pick.id}` : null;
     const cols = h_flex().w_full().flex_1().min_h(0).gap(8).p(10).items_start().children(COLUMNS.map(([k, label]) =>
       v_flex().id(`col:${k}`).flex_1().min_w(150).h_full().gap(6)
