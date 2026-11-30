@@ -5,7 +5,7 @@
 // Opened as a tab; it gives each lead a tab of its own (leads run without a pane otherwise). The toggle key opens this mod as a tiny overlay that only switches tabs (toggleTab), then closes. The zaksha-board mod is separate and untouched.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, openOverlay, notify, theme, home } from "herdr";
+import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, openOverlay, nextCommand, notify, theme, home } from "herdr";
 import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
@@ -19,7 +19,7 @@ const task = (args) => { const [cmd, argv] = cliArgv(args); return exec(cmd, arg
 
 export default class TaskBoard extends View {
   init(_props, cx) {
-    if (props()?.help) { this.helpView = true; this.h = cx.focus_handle(); return; }
+    if (props()?.help) { this.helpView = true; this.h = cx.focus_handle(); cx.timer.after(30, () => this.h.focus()); return; }
     if (props()?.overlay) {
       this.opener = true;
       const r = toggleTab({ spaces: spaces(), panes: panes(), focused: focused(), from: shared(FROM_KEY) ?? null, mod: "task-board" });
@@ -45,6 +45,13 @@ export default class TaskBoard extends View {
     this.h = cx.focus_handle(); this.selId = null; this.focusSeen = null;
     this.poll(cx);
     cx.timer.every(POLL_MS, (c) => this.poll(c));
+    // `task-board.help` (a command, so keys.json or `herdr-app do` can open it too) shows the key popup
+    cx.spawn(async () => { for (;;) { if (await nextCommand() === "help") this.openHelp(); } });
+    // the toggle key asks the board for the keyboard through a shared value; focus() is not allowed while rendering
+    cx.timer.every(150, () => {
+      const ask = shared(FOCUS_KEY);
+      if (ask && ask !== this.focusSeen && Date.now() - ask < 3000) { this.focusSeen = ask; this.h.focus(); } // a fresh ask only
+    });
   }
 
   async poll(cx) {
@@ -263,6 +270,8 @@ export default class TaskBoard extends View {
           .child("↳ groom the board")));
   }
 
+  openHelp() { openOverlay({ mod: "task-board", kind: "dialog", width: 640, height: 500, props: { help: true } }); }
+
   // the ? popup: every key, grouped, as key caps; ? or Esc closes it
   helpPage() {
     const t = theme(), cap = (k) => div().px(6).py(1).rounded(4).border_1().border_color(t.border).bg(t.raised).font_family(MONO).text_size(11).text_color(t.foreground).child(k);
@@ -317,7 +326,7 @@ export default class TaskBoard extends View {
     else if (a === "new") this.newTask.focus();
     else if (a === "next-lead") this.findNext(cx);
     else if (a === "fold") this.folded = !this.folded;
-    else if (a === "help") openOverlay({ mod: "task-board", kind: "dialog", width: 640, height: 500, props: { help: true } });
+    else if (a === "help") this.openHelp();
     else if (a === "recheck" && tk && this.mcp?.[tk.cwd] && !this.mcp[tk.cwd].busy) { this.mcp[tk.cwd].at = 0; this.readMcp(cx); }
     else if (a === "escape") { if (this.next) this.next = null; else this.selId = null; }
     else if (tk) this.cardKey(a, tk, cx);
@@ -420,9 +429,7 @@ export default class TaskBoard extends View {
 
   render() {
     if (this.opener) return div();
-    if (this.helpView) { if (!this.helpFocused) { this.helpFocused = true; this.h.focus(); } return this.helpPage(); }
-    const ask = shared(FOCUS_KEY);
-    if (ask && ask !== this.focusSeen && Date.now() - ask < 3000) { this.focusSeen = ask; this.h.focus(); } // a fresh ask only: a board restored at start takes nothing
+    if (this.helpView) return this.helpPage();
     const t = theme(), tk = this.tasks.find((x) => x.id === this.sel) ?? (this.closed ?? []).find((x) => x.id === this.sel), terms = this.terms();
     const shut = !!tk && tk.state !== "open";
     const folded = !!this.folded, fold = this.btn(t, "fold", folded ? "»" : "«", () => { this.folded = !folded; });
