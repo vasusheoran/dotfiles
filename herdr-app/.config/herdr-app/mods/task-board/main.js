@@ -267,7 +267,7 @@ export default class TaskBoard extends View {
     if (c.col === "queued") acts.push(this.btn(t, `${key}:start`, "Start now", (cx) => this.act(["card", "start", tk.id, c.id], `started ${c.id}`, cx)));
     if (g && !q) { acts.push(this.btn(t, `${key}:ok`, "Approve", (cx) => this.decide(key, "approve", tk, c, g, cx), true));
       acts.push(this.btn(t, `${key}:no`, "Decline", (cx) => this.decide(key, "decline", tk, c, g, cx))); }
-    if (c.session) acts.push(this.btn(t, `${key}:status`, "Status", (cx) => { (this.asked ??= {})[key] = true; this.act(["send", tk.id, c.id, STATUS_ASK], `asked ${c.id} for status`, cx); }));
+    if (c.session && !g) acts.push(this.btn(t, `${key}:status`, "Status", (cx) => { (this.asked ??= {})[key] = true; this.act(["send", tk.id, c.id, STATUS_ASK], `asked ${c.id} for status`, cx); }));
     if (c.session && !g) acts.push(this.btn(t, `${key}:tell`, "Tell", () => { this.reply = { task: tk.id, card: c.id, question: false }; this.answer.focus(); }));
     const box = g ? this.inputs?.[key] : null;
     return v_flex().id(key).w_full().flex_none().p(8).gap(4).rounded(7).border_1().border_color(c.col === "needs" || c.col === "stalled" ? t.accent : t.border).bg(t.raised)
