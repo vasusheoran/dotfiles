@@ -1,0 +1,88 @@
+// End-to-end tests for the phone page's server (kuchbhi#1422), against fake `work` and `hc` programs.
+// All data here is synthetic.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { start } from "./server.mjs";
+import { hashPass } from "./guard.js";
+
+const dir = realpathSync(mkdtempSync(join(tmpdir(), "tbw-"))), bin = join(dir, "bin"), log = join(dir, "calls.log"), ws = join(dir, "ws");
+const TASKS = [{ id: "device-apps", line: "Device apps", cwd: ws, state: "open", finish: "Epic 12 done",
+  lead: { terminal: "t1", session: "s-lead", gate: { kind: "finish", text: "Done when Epic 12 has only owner steps left.", at: "y#2" }, decisions: [] },
+  cards: [{ id: "c2", title: "iOS 1.6.1", issue: "o/r#1207", state: "started", terminal: "t2", session: "s-c2",
+    gate: { kind: "publish", text: "Submit iOS 1.6.1 to App Review? See https://github.com/o/r/issues/1296 and run `gh workflow run ios-release.yml`.", at: "x#1" },
+    decisions: [{ kind: "question", text: "Q?", answer: "test flight has 1.6.1", at: "2026-11-30T15:56:03Z" }] }] }];
+let srv, base, host;
+
+before(async () => {
+  mkdirSync(bin); mkdirSync(join(ws, "reels"), { recursive: true }); writeFileSync(join(ws, "reels", "r1.mp4"), "0123456789");
+  const fake = (name, body) => { writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> "${log}"\n${body}\n`); chmodSync(join(bin, name), 0o755); };
+  fake("work", `[ "$2" = ls ] && cat "${join(dir, "tasks.json")}"; exit 0`);
+  fake("hc", `case "$1" in ls) echo '{"terminals":[{"address":"t1","name":"device-apps-lead","state":"live","status":"idle"},{"address":"t2","name":"device-apps-c2","state":"live","status":"working"}]}';; read) echo "screen of $2";; esac`);
+  fake("gh", `case "$1" in project) cat "${join(dir, "items.json")}";; api) cat "${join(dir, "epics.json")}";; esac`);
+  writeFileSync(join(dir, "tasks.json"), JSON.stringify(TASKS));
+  const item = (number, title, status, priority = "P2") => ({ status, priority, content: { number, title, repository: "zakshahq/kuchbhi", url: `https://github.com/zakshahq/kuchbhi/issues/${number}` } });
+  writeFileSync(join(dir, "items.json"), JSON.stringify({ items: [item(11, "Epic 11: Filtering", "Ready"), item(12, "Card under 11", "Ready"), item(13, "Epic 13: Old", "Ready")] }));
+  const epic = (number, title, subs) => ({ number, title, subIssues: { nodes: subs.map(([n, state]) => ({ number: n, state, repository: { nameWithOwner: "zakshahq/kuchbhi" } })) } });
+  writeFileSync(join(dir, "epics.json"), JSON.stringify({ data: { search: { nodes: [epic(11, "Epic 11: Filtering", [[12, "OPEN"]]), epic(13, "Epic 13: Old", [[14, "CLOSED"]])] } } }));
+  writeFileSync(join(dir, "pass.hash"), hashPass("open sesame"));
+  srv = await start({ host: "127.0.0.1", port: 0, allow: ["127.0.0.1"], passFile: join(dir, "pass.hash"), roots: [ws], path: `${bin}:/usr/bin:/bin`, home: dir });
+  base = `http://127.0.0.1:${srv.address().port}`; host = `127.0.0.1:${srv.address().port}`;
+});
+after(() => srv.close());
+
+const post = (p, body, h = {}) => fetch(base + p, { method: "POST", headers: { "content-type": "application/json", origin: `http://${host}`, ...h }, body: JSON.stringify(body) });
+let cookieJar; // one sign-in for all tests: the server allows 5 tries per 15 minutes
+const login = async () => (cookieJar ??= (await post("/api/login", { pass: "open sesame" })).headers.get("set-cookie").split(";")[0]);
+
+test("the page loads without sign-in, but no data does", async () => {
+  assert.equal((await fetch(base + "/")).status, 200);
+  assert.equal((await fetch(base + "/api/state")).status, 401);
+  assert.equal((await post("/api/act", { action: "send", task: "device-apps", card: "c2", text: "hi" })).status, 401);
+});
+
+test("a wrong passphrase gets no session; the right one gets a cookie that is HttpOnly and SameSite=Strict", async () => {
+  assert.equal((await post("/api/login", { pass: "nope" })).status, 403);
+  const r = await post("/api/login", { pass: "open sesame" }), c = r.headers.get("set-cookie");
+  assert.equal(r.status, 200); assert.match(c, /HttpOnly/); assert.match(c, /SameSite=Strict/);
+});
+
+test("the state gives the phone what it shows: waiting cards with their question, links, commands, last answer and Herdr name", async () => {
+  const s = await (await fetch(base + "/api/state", { headers: { cookie: await login() } })).json();
+  const t = s.tasks[0], c = t.needs.find((x) => x.id === "c2"), goal = t.needs.find((x) => x.id === "lead");
+  assert.equal(t.id, "device-apps"); assert.equal(t.lead.name, "device-apps-lead");
+  assert.equal(c.id, "c2"); assert.equal(c.name, "device-apps-c2"); assert.equal(c.gate.headline, "Submit iOS 1.6.1 to App Review?");
+  assert.deepEqual(c.gate.links.map((l) => l.label), ["o/r#1296"]);
+  assert.deepEqual(c.gate.commands, ["gh workflow run ios-release.yml"]);
+  assert.equal(c.lastAnswer, "You answered: test flight has 1.6.1");
+  assert.deepEqual([goal.gate.kind, goal.gate.at, goal.gate.headline], ["finish", "y#2", "Done when Epic 12 has only owner steps left."], "the lead's goal waits with the cards");
+});
+
+test("an action runs the task command with exactly the phone's arguments, and only from the page's own origin", async () => {
+  const cookie = await login();
+  writeFileSync(log, "");
+  assert.equal((await post("/api/act", { action: "approve", task: "device-apps", card: "c2", at: "x#1", text: "OK" }, { cookie })).status, 200);
+  assert.match(readFileSync(log, "utf8"), /^work task approve device-apps c2 --at x#1 OK$/m);
+  assert.equal((await post("/api/act", { action: "stop", task: "device-apps" }, { cookie })).status, 400);
+  assert.equal((await post("/api/act", { action: "send", task: "device-apps", card: "c2", text: "x" }, { cookie, origin: "https://evil.example" })).status, 403);
+});
+
+test("a session's screen and a linked file are served only when they belong to an open task or the workspace", async () => {
+  const cookie = await login();
+  assert.equal(await (await fetch(base + "/api/screen?t=t2", { headers: { cookie } })).text(), "screen of t2\n");
+  assert.equal((await fetch(base + "/api/screen?t=t9", { headers: { cookie } })).status, 404);
+  const f = await fetch(base + "/file?p=" + encodeURIComponent(join(ws, "reels", "r1.mp4")), { headers: { cookie, range: "bytes=2-5" } });
+  assert.equal(f.status, 206); assert.equal(await f.text(), "2345"); assert.equal(f.headers.get("content-type"), "video/mp4");
+  assert.equal((await fetch(base + "/file?p=" + encodeURIComponent("/etc/hosts"), { headers: { cookie } })).status, 404);
+  assert.equal((await fetch(base + "/file?p=" + encodeURIComponent("~/ws/reels/r1.mp4"), { headers: { cookie } })).status, 200, "a gate may name a file from the home folder with ~");
+});
+
+test("Next lists what can be led, with a ready-made task line, and the epics with nothing left to lead", async () => {
+  const n = await (await fetch(base + "/api/next", { headers: { cookie: await login() } })).json();
+  assert.deepEqual(n.items.map((x) => x.line), ["Epic 11: Filtering (zakshahq/kuchbhi#11)"]);
+  assert.equal(n.items[0].counts, "1 ready");
+  assert.deepEqual(n.stuck.map((x) => [x.number, x.why]), [[13, "all 1 cards closed"]]);
+  assert.equal((await fetch(base + "/api/next")).status, 401);
+});

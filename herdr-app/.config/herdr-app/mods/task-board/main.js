@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, openOverlay, nextCommand, notify, theme, home } from "herdr";
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines } from "./lib.js";
+import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000, MCP_MS = 120_000;
@@ -14,7 +14,6 @@ const sans = (size, color, text) => div().font_family(SANS).text_size(size).text
 const mono = (size, color, text) => div().font_family(MONO).text_size(size).text_color(color).child(text);
 const FROM_KEY = "task-board.from", FOCUS_KEY = "task-board.focus";
 const STATUS_ASK = "Status? Reply in at most 3 short lines: what is done, what you are doing, what is next.";
-const EPICS_QUERY = 'query { search(query: "repo:zakshahq/kuchbhi is:issue is:open in:title Epic", type: ISSUE, first: 100) { nodes { ... on Issue { number title subIssues(first: 100) { nodes { number state repository { nameWithOwner } } } } } } }';
 const task = (args) => { const [cmd, argv] = cliArgv(args); return exec(cmd, argv); };
 
 export default class TaskBoard extends View {

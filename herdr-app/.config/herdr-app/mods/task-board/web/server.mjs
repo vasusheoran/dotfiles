@@ -1,0 +1,134 @@
+// The task board on the phone (kuchbhi#1422): a small server on the Mac that serves page.html and the board's data,
+// and runs the same `work task` commands the desk board runs. NPM fronts it as tasks.homelab.codeunbound.dev; only the
+// proxy may connect (peerOk), every action is a POST from the page's own origin, and every request needs a session.
+// Run: node server.mjs (serve) · node server.mjs set-pass (store a passphrase hash, read from stdin)
+import { createServer } from "node:http";
+import { execFile } from "node:child_process";
+import { readFileSync, writeFileSync, mkdirSync, createReadStream, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, dirname, extname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { actArgs, safeFile, hashPass, checkPass, Sessions, originOk, peerOk } from "./guard.js";
+import { columns, gateLinks, gateCommands, headline, lastAnswer, leadState, lastActivity, whyText, fullText, logPath,
+  nextLeads, stuckEpics, epicSubs, EPICS_QUERY } from "../lib.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const TYPES = { ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+  ".gif": "image/gif", ".svg": "image/svg+xml", ".html": "text/html; charset=utf-8", ".md": "text/plain; charset=utf-8", ".txt": "text/plain; charset=utf-8",
+  ".json": "application/json", ".pdf": "application/pdf", ".log": "text/plain; charset=utf-8" };
+
+const run = (cmd, args, env) => new Promise((res) => execFile(cmd, args, { env, timeout: 60_000, maxBuffer: 16 << 20 }, (err, stdout, stderr) =>
+  res({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stdout: String(stdout), stderr: String(stderr) })));
+
+function cookies(req) { return Object.fromEntries(String(req.headers.cookie ?? "").split(";").map((c) => c.trim().split("=")).filter((p) => p.length === 2)); }
+function body(req) { return new Promise((res) => { let s = ""; req.on("data", (d) => { s += d; if (s.length > 64_000) req.destroy(); }); req.on("end", () => { try { res(JSON.parse(s || "{}")); } catch { res(null); } }); }); }
+function send(res, code, data, type = "application/json") {
+  res.writeHead(code, { "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff" });
+  res.end(type === "application/json" ? JSON.stringify(data) : data);
+}
+
+export async function start({ host = "192.168.29.140", port = 8770, allow = ["192.168.29.155", "127.0.0.1"], home = homedir(),
+  passFile = join(homedir(), ".config", "task-board-web", "pass.hash"), roots = [join(homedir(), "workspace"), join(homedir(), "handoffs")],
+  path = [join(homedir(), ".local", "bin"), "/opt/homebrew/bin", join(homedir(), ".local", "share", "fnm", "aliases", "default", "bin"), "/usr/local/bin", "/usr/bin", "/bin"].join(":") } = {}) {
+  const env = { ...process.env, PATH: path, HOME: home }, sessions = new Sessions();
+  const tasks = async () => { const r = await run("work", ["task", "ls"], env); try { return JSON.parse(r.stdout).filter((t) => t.state === "open"); } catch { return []; } };
+  const terms = async () => {
+    const r = await run("hc", ["ls", "--json"], env); let list = [];
+    try { list = JSON.parse(r.stdout).terminals ?? []; } catch {}
+    return Object.fromEntries(list.map((t) => [t.address, { address: t.address, name: t.name ?? null, state: t.state, status: typeof t.status === "object" ? t.status?.state : t.status }]));
+  };
+  const said = async (cwd, session) => {
+    if (!session) return null;
+    const r = await run("sh", ["-c", 'tail -c 8000000 "$1" 2>/dev/null | grep -F \'"type":"assistant"\' | tail -n 5', "sh", logPath(home, cwd, session)], env);
+    return lastActivity(r.stdout);
+  };
+
+  async function state() {
+    const [ts, tm] = await Promise.all([tasks(), terms()]);
+    return { at: Date.now(), tasks: await Promise.all(ts.map(async (t) => {
+      const g = columns(t, { terms: tm, prs: {} });
+      const gateOf = (x) => (x ? { kind: x.kind, text: x.text, at: x.at, headline: headline(x.text), links: gateLinks(x.text), commands: gateCommands(x.text) } : null);
+      const card = async (c) => {
+        const words = c.id === "lead" ? null : await said(t.cwd, c.session);
+        return { id: c.id, title: c.title, issue: c.issue ?? null, col: c.col, terminal: c.terminal ?? null, name: tm[c.terminal]?.name ?? null,
+          now: words ? whyText(words, "") : "", lastAnswer: lastAnswer(c), note: c.note ?? null, pr: c.pr ?? null,
+          gate: gateOf(c.gate) };
+      };
+      const lead = tm[t.lead?.terminal], leadSaid = await said(t.cwd, t.lead?.session);
+      return { id: t.id, line: t.line, cwd: t.cwd, finish: t.finish || null, proposed: t.lead?.gate?.kind === "finish" ? t.lead.gate.text : null,
+        lead: { terminal: t.lead?.terminal ?? null, name: lead?.name ?? null, state: leadState(lead), message: leadSaid ? fullText(leadSaid) : "" },
+        needs: await Promise.all(g.needs.map(card)), working: await Promise.all(g.working.map(card)),
+        rest: await Promise.all([...g.review, ...g.queued, ...g.done].map(card)) };
+    })) };
+  }
+
+  const srv = createServer(async (req, res) => {
+    try {
+      if (!peerOk(req.socket.remoteAddress, allow)) { res.writeHead(403); return res.end(); }
+      const url = new URL(req.url, "http://x"), signedIn = sessions.valid(cookies(req).tb_session);
+      const pageHost = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "");
+      if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) return send(res, 200, readFileSync(join(here, "page.html")), "text/html; charset=utf-8");
+      if (req.method === "POST" && !originOk(req.headers.origin, pageHost)) return send(res, 403, { error: "this action has to come from the board page" });
+      if (req.method === "POST" && url.pathname === "/api/login") {
+        const who = String(req.headers["x-forwarded-for"] ?? req.socket.remoteAddress).split(",")[0].trim(), b = await body(req);
+        if (!sessions.tryLogin(who)) return send(res, 429, { error: "too many tries; wait 15 minutes" });
+        let stored = ""; try { stored = readFileSync(passFile, "utf8").trim(); } catch {}
+        if (!checkPass(b?.pass ?? "", stored)) return send(res, 403, { error: "wrong passphrase" });
+        const secure = req.headers["x-forwarded-proto"] === "https" ? "; Secure" : "";
+        res.setHeader("set-cookie", `tb_session=${sessions.create()}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${30 * 24 * 3600}${secure}`);
+        return send(res, 200, { ok: true });
+      }
+      if (!signedIn) return send(res, 401, { error: "sign in first" });
+      if (req.method === "POST" && url.pathname === "/api/logout") { sessions.revokeAll(); return send(res, 200, { ok: true }); }
+      if (req.method === "GET" && url.pathname === "/api/state") return send(res, 200, await state());
+      if (req.method === "GET" && url.pathname === "/api/next") {
+        const [ts, r, e] = await Promise.all([tasks(), run("gh", ["project", "item-list", "1", "--owner", "zakshahq", "-L", "1000", "--format", "json"], env),
+          run("gh", ["api", "graphql", "-f", `query=${EPICS_QUERY}`], env)]);
+        let items; try { items = JSON.parse(r.stdout).items; } catch { return send(res, 502, { error: r.stderr.trim().split("\n").pop() || "gh project item-list failed" }); }
+        let subs = null; try { subs = epicSubs(JSON.parse(e.stdout), "zakshahq/kuchbhi"); } catch {}
+        return send(res, 200, { items: nextLeads(items, ts, subs), stuck: subs ? stuckEpics(items, ts, subs) : [] });
+      }
+      if (req.method === "GET" && url.pathname === "/api/screen") {
+        const t = url.searchParams.get("t") ?? "", ts = await tasks();
+        if (!ts.some((x) => x.lead?.terminal === t || x.cards.some((c) => c.terminal === t))) return send(res, 404, { error: "no such session in an open task" });
+        const r = await run("hc", ["read", t, "--lines", "60"], env);
+        return send(res, r.code === 0 ? 200 : 502, r.stdout, "text/plain; charset=utf-8");
+      }
+      if (req.method === "POST" && url.pathname === "/api/act") {
+        const args = actArgs(await body(req));
+        if (!args) return send(res, 400, { error: "the phone cannot do that" });
+        const r = await run("work", ["task", ...args], env);
+        return send(res, r.code === 0 ? 200 : 409, { ok: r.code === 0, out: r.stdout.trim(), error: r.stderr.trim().split("\n").pop() ?? "" });
+      }
+      if (req.method === "GET" && url.pathname === "/file") {
+        const p = url.searchParams.get("p") ?? "", real = safeFile(p.startsWith("~/") ? join(home, p.slice(2)) : p, roots);
+        if (!real) return send(res, 404, { error: "not a file the board can show" });
+        const size = statSync(real).size, type = TYPES[extname(real).toLowerCase()] ?? "application/octet-stream";
+        const m = String(req.headers.range ?? "").match(/^bytes=(\d*)-(\d*)$/);
+        if (m && (m[1] || m[2])) { // Safari plays video only with byte ranges
+          const from = m[1] ? Number(m[1]) : size - Number(m[2]), to = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+          if (from > to || from >= size) { res.writeHead(416, { "content-range": `bytes */${size}` }); return res.end(); }
+          res.writeHead(206, { "content-type": type, "content-range": `bytes ${from}-${to}/${size}`, "accept-ranges": "bytes", "content-length": to - from + 1 });
+          return createReadStream(real, { start: from, end: to }).pipe(res);
+        }
+        res.writeHead(200, { "content-type": type, "accept-ranges": "bytes", "content-length": size });
+        return createReadStream(real).pipe(res);
+      }
+      send(res, 404, { error: "not found" });
+    } catch (e) { send(res, 500, { error: String(e?.message ?? e) }); }
+  });
+  await new Promise((r) => srv.listen(port, host, r));
+  return srv;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  if (process.argv[2] === "set-pass") {
+    const pass = readFileSync(0, "utf8").trim(); if (pass.length < 12) { console.error("use at least 12 characters"); process.exit(2); }
+    const f = join(homedir(), ".config", "task-board-web", "pass.hash"); mkdirSync(dirname(f), { recursive: true });
+    writeFileSync(f, hashPass(pass) + "\n", { mode: 0o600 }); console.log(`stored a hash in ${f}`);
+  } else {
+    const srv = await start({ host: process.env.TB_HOST, port: Number(process.env.TB_PORT) || undefined,
+      allow: process.env.TB_ALLOW ? process.env.TB_ALLOW.split(",") : undefined });
+    console.log(`task board phone page on ${JSON.stringify(srv.address())}`);
+  }
+}

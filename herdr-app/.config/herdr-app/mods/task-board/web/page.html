@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0e0f11">
+<title>Tasks</title>
+<style>
+/* one column, touch only: big targets, what needs the owner first, no keyboard shortcuts */
+:root{--bg:#0e0f11;--pane:#15171a;--raised:#1f2226;--line:#2a2d33;--fg:#f3f3f4;--mute:#a0a4ab;--dim:#6b7078;--accent:#e8912a;--warn:#d9a14a;--bad:#e06c5f;
+  --sans:-apple-system,system-ui,sans-serif;--mono:ui-monospace,Menlo,monospace;color-scheme:dark}
+*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 var(--sans);-webkit-text-size-adjust:100%}
+body{padding:env(safe-area-inset-top) 0 calc(64px + env(safe-area-inset-bottom))}
+header{position:sticky;top:0;z-index:2;background:var(--bg);padding:10px 16px 8px;border-bottom:1px solid var(--line)}
+.hrow{display:flex;align-items:center;gap:10px}.htitle{flex:1;min-width:0;font-weight:600;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stamp{font-size:12px;color:var(--dim)}.stamp.stale{color:var(--warn)}
+.goal{font-size:13px;color:var(--mute);margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.chips{display:flex;gap:6px;overflow-x:auto;padding:8px 0 2px;scrollbar-width:none}.chips::-webkit-scrollbar{display:none}
+.chip{flex:none;font:13px var(--sans);padding:7px 12px;border-radius:16px;background:var(--raised);color:var(--mute);border:0}.chip.on{background:var(--fg);color:#111}
+.chip .n{display:inline-block;min-width:18px;margin-left:4px;padding:0 5px;border-radius:9px;background:var(--accent);color:#111;font-size:11px;font-weight:700}
+main{padding:10px 12px 20px;display:flex;flex-direction:column;gap:10px}
+.sec{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);margin:8px 4px 0}
+.card{display:block;background:var(--pane);border:1px solid var(--line);border-radius:14px;padding:12px 14px;width:100%;text-align:left;color:var(--fg);font:inherit}
+.card.need{border-color:var(--accent)}
+.ttl{font-weight:600}.meta{font-size:13px;color:var(--dim);margin-top:2px;overflow-wrap:anywhere}
+.q{margin-top:8px;overflow-wrap:anywhere}.now{font-size:13px;color:var(--warn);margin-top:6px;overflow-wrap:anywhere}
+.links{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.lk{font:14px var(--sans);padding:9px 12px;border-radius:10px;background:var(--raised);color:var(--fg);text-decoration:none;border:0}
+textarea{width:100%;min-height:84px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font:16px var(--sans);padding:10px 12px;resize:vertical}
+.acts{display:flex;gap:8px}
+.btn{flex:1;min-height:48px;border-radius:12px;border:0;background:var(--raised);color:var(--fg);font:15px var(--sans)}
+.btn.pri{background:var(--fg);color:#111;font-weight:600}.btn:disabled{opacity:.5}
+button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.back{align-self:flex-start;text-align:left;background:none;border:0;color:var(--accent);font:15px var(--sans);padding:6px 0}
+.msg{white-space:pre-wrap;overflow-wrap:anywhere}
+.term{font:12px/1.5 var(--mono);color:#cfd2d6;background:#08090a;border-radius:12px;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:62vh;overflow:auto}
+.cmd{display:flex;gap:8px;align-items:center;margin-top:8px;background:var(--bg);border-radius:10px;padding:8px 10px}
+.cmd code{flex:1;min-width:0;font:13px var(--mono);overflow-wrap:anywhere}
+.find{display:flex;gap:10px;align-items:center;margin-top:8px}.find code{flex:1;min-width:0;font:16px var(--mono);overflow-wrap:anywhere}
+.toast{position:fixed;left:12px;right:12px;bottom:calc(76px + env(safe-area-inset-bottom));background:var(--raised);border:1px solid var(--line);border-radius:12px;padding:12px 14px;font-size:14px;z-index:5}
+.toast.bad{border-color:var(--bad)}
+nav{position:fixed;left:0;right:0;bottom:0;z-index:3;display:flex;background:var(--bg);border-top:1px solid var(--line);padding:6px 6px env(safe-area-inset-bottom)}
+nav button{flex:1;background:none;border:0;color:var(--dim);font:12px var(--sans);padding:8px 0}nav button.on{color:var(--fg)}nav b{display:block;font-size:18px}
+.empty{color:var(--mute);text-align:center;padding:40px 16px}
+form.login{max-width:380px;margin:20vh auto 0;padding:0 16px;display:flex;flex-direction:column;gap:10px}
+input[type=password]{min-height:48px;border-radius:12px;border:1px solid var(--line);background:var(--pane);color:var(--fg);font:16px var(--sans);padding:0 12px}
+</style>
+</head><body>
+<div id="app"></div>
+<script>
+// Data comes from /api/state and /api/next; every action goes to /api/act, which runs the same task command as the desk board.
+const STATUS_ASK = "Status? Reply in at most 3 short lines: what is done, what you are doing, what is next.";
+const S = { data: null, at: 0, task: null, view: "board", card: null, screen: null, next: null, nextOpen: false, draft: "", busy: false, signedIn: true };
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const fileUrl = (u) => (/^~?\//.test(u) ? "/file?p=" + encodeURIComponent(u) : u);
+const task = () => S.data?.tasks.find((t) => t.id === S.task);
+const allCards = (t) => (t ? [...t.needs, ...t.working, ...t.rest] : []);
+const card = () => allCards(task()).find((x) => x.id === S.card);
+const boxText = () => (document.getElementById("box")?.value ?? "").trim();
+
+function toast(text, bad) {
+  document.querySelector(".toast")?.remove();
+  const t = document.createElement("div"); t.className = "toast" + (bad ? " bad" : ""); t.role = "status"; t.textContent = text;
+  document.body.append(t); setTimeout(() => t.remove(), 3500);
+}
+
+async function load() {
+  try {
+    const r = await fetch("/api/state", { cache: "no-store" });
+    if (r.status === 401) { S.signedIn = false; return render(); }
+    if (!r.ok) throw new Error(String(r.status));
+    S.data = await r.json(); S.at = Date.now(); S.signedIn = true;
+    if (!S.data.tasks.some((t) => t.id === S.task)) S.task = (S.data.tasks.find((t) => t.needs.length) ?? S.data.tasks[0])?.id ?? null;
+  } catch { /* no connection: keep the last data; the stamp turns amber */ }
+  render();
+}
+
+async function loadNext() {
+  S.next = { state: "loading" }; render();
+  try {
+    const r = await fetch("/api/next", { cache: "no-store" }), j = await r.json();
+    S.next = r.ok ? { state: "ready", ...j } : { state: "error", why: j.error || "The board did not load" };
+  } catch { S.next = { state: "error", why: "No connection to the Mac" }; }
+  render();
+}
+
+async function act(body, ok, after = "board") {
+  if (S.busy) return; S.busy = true; render();
+  try {
+    const r = await fetch("/api/act", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) { toast(ok); S.draft = ""; const box = document.getElementById("box"); if (box) box.value = ""; if (after === "board") { S.view = "board"; S.card = null; } }
+    else toast(j.error || "That did not go through", true);
+  } catch { toast("No connection to the Mac", true); }
+  S.busy = false; await load();
+}
+
+function copy(text) {
+  (navigator.clipboard?.writeText(text) ?? Promise.reject()).then(() => toast("Copied " + text), () => toast("Copy failed: select " + text, true));
+}
+
+function header(t) {
+  const age = S.at ? Math.round((Date.now() - S.at) / 1000) : null;
+  const goal = !t ? "" : t.finish ? "Goal agreed · " + t.finish : t.proposed ? "Goal proposed, needs your OK" : "The lead is writing a goal";
+  const chips = (S.data?.tasks ?? []).map((x) => `<button class="chip${x.id === S.task ? " on" : ""}" data-task="${esc(x.id)}">${esc(x.line.length > 28 ? x.line.slice(0, 27) + "…" : x.line)}${x.needs.length ? `<span class="n">${x.needs.length}</span>` : ""}</button>`).join("");
+  return `<header><div class="hrow"><div class="htitle">${esc(t?.line ?? "Tasks")}</div>
+      <span class="stamp${age != null && age > 30 ? " stale" : ""}">${age == null ? "" : age < 5 ? "now" : age < 120 ? age + "s ago" : Math.round(age / 60) + "m ago"}</span>
+      <button class="lk" data-refresh>Refresh</button></div>
+    ${t ? `<div class="goal">${esc(goal)}</div>` : ""}<div class="chips">${chips}<button class="chip${S.view === "new" ? " on" : ""}" data-nav="new">+ New</button></div></header>`;
+}
+
+function cardRow(c, need) {
+  const meta = [c.id === "lead" ? null : c.id, c.issue, c.col === "stalled" ? "quiet" : null, c.lastAnswer].filter(Boolean).join(" · ");
+  return `<button class="card${need ? " need" : ""}" data-card="${esc(c.id)}"><div class="ttl">${esc(c.title)}</div>
+    ${meta ? `<div class="meta">${esc(meta)}</div>` : ""}
+    ${c.gate ? `<div class="q">${esc(c.gate.kind)}: ${esc(c.gate.headline)}</div>` : c.now ? `<div class="now">Now · ${esc(c.now)}</div>` : ""}</button>`;
+}
+
+function board(t) {
+  if (!t) return `<main><div class="empty">${S.data ? "No open task. Start one with + New or from Next." : "Loading…"}</div></main>`;
+  const sec = (name, list, need) => (list.length ? `<div class="sec">${name} · ${list.length}</div>${list.map((c) => cardRow(c, need)).join("")}` : "");
+  return `<main>${t.needs.length ? sec("Needs you", t.needs, true) : `<div class="sec">Nothing needs you</div>`}
+    ${sec("Working", t.working)}${sec("The rest", t.rest)}</main>`;
+}
+
+function findIn(name) {
+  return name ? `<div class="card"><div class="meta">To type into this session, open Herdr and search for</div>
+    <div class="find"><code>${esc(name)}</code><button class="btn" style="flex:none;padding:0 18px" data-copy="${esc(name)}">Copy</button></div></div>` : "";
+}
+
+function detail(t, c) {
+  const g = c.gate, q = g?.kind === "question";
+  const links = (g?.links ?? []).map((l) => `<a class="lk" href="${esc(fileUrl(l.url))}" target="_blank" rel="noopener">${/\.(mp4|mov|webm)$/i.test(l.url) ? "▶" : "↗"} ${esc(l.label)}</a>`).join("");
+  const cmds = (g?.commands ?? []).map((x) => `<div class="cmd"><code>${esc(x)}</code><button class="lk" data-copy="${esc(x)}">Copy</button></div>`).join("");
+  const hint = g ? (q ? "Your answer" : "A note for Approve, a reason for Decline, or a question") : "Tell this session something";
+  return `<main><button class="back" data-back>‹ Board</button>
+    <div class="card${g ? " need" : ""}"><div class="ttl">${esc(c.title)}</div><div class="meta">${esc([c.id === "lead" ? null : c.id, c.issue].filter(Boolean).join(" · "))}</div>
+      ${g ? `<div class="q msg">${esc(g.kind)}: ${esc(g.text)}</div>${links ? `<div class="links">${links}</div>` : ""}${cmds}` : c.now ? `<div class="now">Now · ${esc(c.now)}</div>` : ""}
+      ${c.note ? `<div class="meta msg" style="margin-top:8px">${esc(c.note)}</div>` : ""}
+      ${c.pr ? `<div class="links"><a class="lk" href="${esc(c.pr)}" target="_blank" rel="noopener">↗ PR</a></div>` : ""}</div>
+    ${c.lastAnswer ? `<div class="card"><div class="meta">Before this</div><div class="msg" style="margin-top:4px">${esc(c.lastAnswer)}</div></div>` : ""}
+    <textarea id="box" placeholder="${hint}"></textarea>
+    ${g && !q ? `<div class="acts"><button class="btn" data-do="ask">Ask</button><button class="btn" data-do="decline">Decline</button><button class="btn pri" data-do="approve">Approve</button></div>`
+      : `<div class="acts"><button class="btn pri" data-do="${q ? "answer" : "send"}">${q ? "Answer" : "Send"}</button></div>`}
+    <div class="acts">${g ? "" : `<button class="btn" data-do="status">Status</button>`}${c.terminal ? `<button class="btn" data-do="screen">Latest output</button>` : ""}</div>
+    ${findIn(c.name)}</main>`;
+}
+
+function screen(c) {
+  return `<main><button class="back" data-back-card>‹ ${esc(c.title)}</button>
+    <div class="meta">Read-only · refreshes every 5 seconds while open</div>
+    <div class="term">${esc(S.screen ?? "Loading…")}</div>
+    <div class="acts"><button class="btn" data-do="status">Status</button></div>${findIn(c.name)}</main>`;
+}
+
+function lead(t) {
+  if (!t) return `<main><div class="empty">No open task.</div></main>`;
+  return `<main><div class="sec">Lead · ${esc(t.lead.state)}</div>
+    <div class="card"><div class="msg">${esc(t.lead.message || "Nothing said yet.")}</div></div>
+    <textarea id="box" placeholder="Tell the lead something"></textarea>
+    <div class="acts"><button class="btn" data-lead="status">Status</button><button class="btn pri" data-lead="send">Send</button></div>
+    ${findIn(t.lead.name)}</main>`;
+}
+
+function next() {
+  const n = S.next;
+  if (!n || n.state === "loading") return `<main><div class="empty">Reading the board…</div></main>`;
+  if (n.state === "error") return `<main><div class="empty">${esc(n.why)}</div><div class="acts"><button class="btn" data-next-reload>Try again</button></div></main>`;
+  const row = (x, i) => `<button class="card" data-pick="${i}"><div class="ttl">${esc(x.title)}</div><div class="meta">${esc([x.counts || x.status, x.priority, "#" + x.number].filter(Boolean).join(" · "))}</div></button>`;
+  return `<main><div class="sec">${n.items.length ? "Tap one to lead" : "Nothing open to lead"}</div>${n.items.map(row).join("")}
+    ${n.stuck.length ? `<button class="back" data-stuck>${S.nextOpen ? "▾" : "▸"} Nothing to lead (${n.stuck.length})</button>` : ""}
+    ${S.nextOpen ? n.stuck.map((x) => `<div class="card"><div class="ttl" style="color:var(--mute)">${esc(x.title)}</div><div class="meta">${esc(x.why)} · #${x.number}</div></div>`).join("")
+      + `<button class="btn" data-groom>Groom the board</button>` : ""}</main>`;
+}
+
+function newTask(t) {
+  if (!t) return `<main><div class="empty">Start the first task on the Mac; the phone starts new ones in the same folder.</div></main>`;
+  return `<main><div class="sec">Start a task</div>
+    <textarea id="box" placeholder="One line: what should be led">${esc(S.draft)}</textarea>
+    <div class="acts"><button class="btn pri" data-new>Start</button></div>
+    <div class="meta">Starts in ${esc(t.cwd)}</div></main>`;
+}
+
+function render() {
+  const app = document.getElementById("app");
+  if (!S.signedIn) {
+    app.innerHTML = `<form class="login"><div class="ttl" style="font-size:18px">Task board</div><div class="meta">Sign in once on this phone.</div>
+      <input type="password" id="pass" autocomplete="current-password" placeholder="Passphrase"><button class="btn pri" type="submit">Sign in</button></form>`;
+    app.querySelector("form").onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        const r = await fetch("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pass: app.querySelector("#pass").value }) });
+        if (r.ok) { S.signedIn = true; load(); } else toast((await r.json().catch(() => ({}))).error || "Sign-in failed", true);
+      } catch { toast("No connection to the Mac", true); }
+    };
+    return;
+  }
+  const t = task(), c = card(), keep = document.getElementById("box")?.value;
+  if ((S.view === "card" || S.view === "screen") && !c) { S.view = "board"; S.card = null; }
+  const body = { card: () => detail(t, c), screen: () => screen(c), lead: () => lead(t), next, new: () => newTask(t) }[S.view]?.() ?? board(t);
+  const tab = ["lead", "next"].includes(S.view) ? S.view : "board";
+  app.innerHTML = header(t) + body + `<nav>${[["board", "▤", "Board"], ["lead", "◎", "Lead"], ["next", "⌕", "Next"]]
+    .map(([v, i, l]) => `<button class="${tab === v ? "on" : ""}" data-nav="${v}"><b>${i}</b>${l}</button>`).join("")}</nav>`;
+  const box = document.getElementById("box"); if (box && keep != null) box.value = keep;
+  if (S.busy) document.querySelectorAll("[data-do],[data-lead],[data-new]").forEach((b) => (b.disabled = true));
+}
+
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  const d = b.dataset, t = task(), c = card(), text = boxText();
+  if ("refresh" in d) return load();
+  if (d.task) { S.task = d.task; S.view = "board"; S.card = null; return render(); }
+  if (d.card) { S.card = d.card; S.view = "card"; scrollTo(0, 0); return render(); }
+  if ("back" in d) { S.view = "board"; S.card = null; return render(); }
+  if ("backCard" in d) { S.view = "card"; return render(); }
+  if (d.nav) { S.view = d.nav; S.card = null; if (d.nav === "next" && S.next?.state !== "ready") loadNext(); return render(); }
+  if ("nextReload" in d) return loadNext();
+  if ("stuck" in d) { S.nextOpen = !S.nextOpen; return render(); }
+  if (d.pick) { S.draft = S.next.items[Number(d.pick)].line; S.view = "new"; return render(); }
+  if ("groom" in d) { S.draft = "groom the board"; S.view = "new"; return render(); }
+  if (d.copy) return copy(d.copy);
+  if ("new" in d) return text ? act({ action: "new", text, cwd: t.cwd }, "Task started") : toast("Write one line first", true);
+  if (d.lead) {
+    if (d.lead === "status") return act({ action: "send", task: t.id, card: "lead", text: STATUS_ASK }, "Asked the lead for status", "stay");
+    return text ? act({ action: "send", task: t.id, card: "lead", text }, "Sent to the lead", "stay") : toast("Write something first", true);
+  }
+  if (!d.do || !c) return;
+  if (d.do === "screen") { S.view = "screen"; S.screen = null; render(); return readScreen(); }
+  if (d.do === "status") return act({ action: "send", task: t.id, card: c.id, text: STATUS_ASK }, "Asked for status", "stay");
+  if (d.do === "approve") return act({ action: "approve", task: t.id, card: c.id, at: c.gate.at, text }, c.gate.kind === "finish" ? "Approved: finish line agreed" : "Approved");
+  if (d.do === "decline") return text ? act({ action: "decline", task: t.id, card: c.id, at: c.gate.at, text }, "Declined") : toast("Write why in the box, then Decline", true);
+  if (!text) return toast("Write something first", true);
+  act({ action: d.do === "answer" ? "answer" : "send", task: t.id, card: c.id, text }, d.do === "answer" ? "Answered" : "Sent", d.do === "answer" ? "board" : "stay");
+});
+
+async function readScreen() {
+  const c = card(); if (S.view !== "screen" || !c?.terminal) return;
+  try { const r = await fetch("/api/screen?t=" + encodeURIComponent(c.terminal), { cache: "no-store" }); S.screen = r.ok ? await r.text() : "This session is not running."; }
+  catch { S.screen = "No connection to the Mac."; }
+  if (S.view !== "screen") return;
+  const term = document.querySelector(".term"); if (term) { term.textContent = S.screen; term.scrollTop = term.scrollHeight; } else render();
+}
+
+// iPhone Safari pauses background pages: refresh at once when the page comes back, then every 5 seconds while visible.
+// While the owner is typing, only the stamp moves, so a poll never wipes or jumps the box.
+document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+setInterval(() => {
+  if (document.hidden) return;
+  if (S.view === "screen") return readScreen();
+  if (document.activeElement?.id === "box" || boxText()) { const s = document.querySelector(".stamp"); if (s) s.textContent = Math.round((Date.now() - S.at) / 1000) + "s ago"; return; }
+  load();
+}, 5000);
+load();
+</script>
+</body></html>

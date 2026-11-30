@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The task board's phone page (kuchbhi#1422). Install: see README.md in this folder. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.vasusheoran.task-board-web</string>
+  <key>ProgramArguments</key>
+  <array><string>/Users/vasu/.local/share/fnm/aliases/default/bin/node</string><string>/Users/vasu/.config/herdr-app/mods/task-board/web/server.mjs</string></array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/Users/vasu/.local/bin:/opt/homebrew/bin:/Users/vasu/.local/share/fnm/aliases/default/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>StandardOutPath</key><string>/Users/vasu/Library/Logs/task-board-web.log</string>
+  <key>StandardErrorPath</key><string>/Users/vasu/Library/Logs/task-board-web.log</string>
+</dict>
+</plist>
