@@ -119,3 +119,12 @@ test("the session cookie is always Secure, and the Origin is checked against Hos
   const cookie = await login();
   assert.equal((await post("/api/act", { action: "send", task: "device-apps", card: "c2", text: "x" }, { cookie, origin: "https://evil.example", "x-forwarded-host": "evil.example" })).status, 403);
 });
+
+test("the server runs its command when started through a symlink, as launchd does via ~/.config", async () => {
+  const link = join(dir, "linked"); (await import("node:fs")).symlinkSync(new URL(".", import.meta.url).pathname, link);
+  const home = join(dir, "home"); mkdirSync(home);
+  const code = await new Promise((res) => { const p = spawn(process.execPath, [join(link, "server.mjs"), "set-pass"], { env: { ...process.env, HOME: home } });
+    p.stdin.end("a long enough passphrase\n"); p.on("exit", res); });
+  assert.equal(code, 0);
+  assert.match(readFileSync(join(home, ".config", "task-board-web", "pass.hash"), "utf8"), /^scrypt\$/);
+});
