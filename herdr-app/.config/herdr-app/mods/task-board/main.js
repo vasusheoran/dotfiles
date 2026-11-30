@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, openOverlay, nextCommand, notify, theme, home } from "herdr";
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, landSteps, hookInput, hookVerdict } from "./lib.js";
+import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, landSteps, hookInput, hookVerdict, landGates } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000, MCP_MS = 120_000, LAND_MS = 30_000;
@@ -18,6 +18,8 @@ const mono = (size, color, text) => div().font_family(MONO).text_size(size).text
 const FROM_KEY = "task-board.from", FOCUS_KEY = "task-board.focus";
 const STATUS_ASK = "Status? Reply in at most 3 short lines: what is done, what you are doing, what is next.";
 const task = (args) => { const [cmd, argv] = cliArgv(args); return exec(cmd, argv); };
+const askCmd = (args) => exec("work", ["ask", ...args]);
+const lastLine = (r) => String(r?.stderr ?? "").trim().split("\n").pop();
 
 export default class TaskBoard extends View {
   init(_props, cx) {
@@ -174,9 +176,9 @@ export default class TaskBoard extends View {
   readLand(cx) {
     if (this.landBusy || this.landing || Date.now() - (this.landAt ?? 0) < LAND_MS) return;
     this.landBusy = true; this.landAt = Date.now();
-    task(["ask", "open", "--kind", "merge"]).then(async (r) => {
+    askCmd(["open", "--kind", "merge"]).then(async (r) => {
       let asks = null; try { asks = JSON.parse(r.stdout); } catch {}
-      if (r?.code !== 0 || !Array.isArray(asks)) { this.landErr = String(r?.stderr ?? "").trim().split("\n").pop() || "work ask open failed"; return; }
+      if (r?.code !== 0 || !Array.isArray(asks)) { this.landErr = lastLine(r) || "work ask open failed"; return; }
       const views = {};
       await Promise.all([...new Set(asks.flatMap((a) => a.prs.map((p) => `${p.repo}#${p.pr}`)))].map(async (ref) => {
         const [repo, n] = ref.split("#"), v = await exec("gh", ["pr", "view", n, "-R", repo, "--json", "state,headRefOid,statusCheckRollup"]).catch(() => null);
@@ -200,25 +202,31 @@ export default class TaskBoard extends View {
     const say = (msg) => { this.flash = msg; cx.notify(); };
     try {
       if (a.state === "waiting") {
-        const r = await task(["ask", "answer", a.id, "--key", "a", "--by", "owner", "--via", "screen", "--note", LAND_NOTE]);
-        if (r?.code !== 0) return say(`not landed: ${String(r?.stderr ?? "").trim().split("\n").pop()}`);
+        const r = await askCmd(["answer", a.id, "--key", "a", "--by", "owner", "--via", "screen", "--note", LAND_NOTE]);
+        if (r?.code !== 0) return say(`not landed: ${lastLine(r)}`);
       }
       for (const p of landSteps(a, this.landViews ?? {})) {
-        const ref = `${p.repo}#${p.pr}`, v = await exec("gh", ["pr", "view", String(p.pr), "-R", p.repo, "--json", "headRefOid"]).catch(() => null);
-        let head = null; try { head = JSON.parse(v.stdout).headRefOid; } catch {}
-        if (!head) return say(`not landed: could not read ${ref} from GitHub`);
-        const fail = async (why) => { await task(["ask", "progress", a.id, "--pr", ref, "--state", "failed", "--reason", why]); say(`${ref} not landed: ${why}`); };
-        const h = await exec("sh", ["-c", 'printf %s "$1" | bash "$2"', "sh", hookInput(p.repo, p.pr, head, home()), `${home()}/${LAND_HOOK}`]).catch(() => null);
+        const ref = `${p.repo}#${p.pr}`, now = async () => { const v = await exec("gh", ["pr", "view", String(p.pr), "-R", p.repo, "--json", "headRefOid,state"]).catch(() => null);
+          try { return JSON.parse(v.stdout); } catch { return null; } };
+        const record = async () => { const ok = await askCmd(["progress", a.id, "--pr", ref, "--state", "landed"]);
+          if (ok?.code !== 0) { say(`${ref} landed, but the ask did not record it: ${lastLine(ok)}`); return false; } say(`landed ${ref}`); return true; };
+        const pr = await now();
+        if (!pr?.headRefOid) return say(`not landed: could not read ${ref} from GitHub`);
+        if (pr.state === "MERGED") { if (!(await record())) return; continue; } // landed elsewhere since the last read
+        const fail = async (why) => { await askCmd(["progress", a.id, "--pr", ref, "--state", "failed", "--reason", why]); say(`${ref} not landed: ${why}`); };
+        const h = await exec("sh", ["-c", 'printf %s "$1" | bash "$2"', "sh", hookInput(p.repo, p.pr, pr.headRefOid, home()), `${home()}/${LAND_HOOK}`]).catch(() => null);
         const verdict = hookVerdict(h?.stdout ?? "");
         if (!verdict.ok) return fail(verdict.why);
-        const m = await exec("gh", ["pr", "merge", String(p.pr), "--squash", "--match-head-commit", head, "-R", p.repo, "--delete-branch"]).catch((e) => ({ code: 1, stderr: String(e) }));
-        if (m?.code !== 0) return fail(String(m?.stderr ?? "").trim().split("\n").pop() || "gh did not land it");
-        const ok = await task(["ask", "progress", a.id, "--pr", ref, "--state", "landed"]);
-        if (ok?.code !== 0) return say(`${ref} landed, but the ask did not record it: ${String(ok?.stderr ?? "").trim().split("\n").pop()}`);
-        say(`landed ${ref}`);
+        const m = await exec("gh", ["pr", "merge", String(p.pr), "--squash", "--match-head-commit", pr.headRefOid, "-R", p.repo, "--delete-branch"]).catch((e) => ({ code: 1, stderr: String(e) }));
+        // a failed call whose PR GitHub shows merged anyway (someone else landed it) is a landing, not a failure
+        if (m?.code !== 0 && (await now())?.state !== "MERGED") return fail(lastLine(m) || "gh did not land it");
+        if (!(await record())) return;
       }
       say(a.after?.length ? `landed. Next: ${a.after.join("; ")}` : "landed");
-    } finally { this.landing = null; this.landAt = 0; this.readLand(cx); }
+    } finally {
+      // forget what GitHub showed before the landing, so no Land button shows on old data until the next read
+      this.landing = null; this.landViews = {}; this.landAt = 0; this.readLand(cx);
+    }
   }
 
   // Decline: Hold, with the reason typed in the reply box
@@ -226,10 +234,11 @@ export default class TaskBoard extends View {
 
   landStrip(t) {
     const views = (this.land ?? []).map((a) => [a, landView(a, this.landViews ?? {})]), ready = views.filter(([, v]) => v.landable);
-    if (!views.length && !this.landErr) return null;
+    const gates = landGates(this.tasks);
+    if (!views.length && !gates.length && !this.landErr) return null;
     return v_flex().id("land").w_full().flex_none().px(14).py(8).gap(6).border_b(1).border_color(t.border)
       .child(h_flex().w_full().gap(8).items_center()
-        .child(mono(11, t.working, `Ready to land · ${views.length}`).flex_1())
+        .child(mono(11, t.working, `Ready to land · ${views.length + gates.length}`).flex_1())
         .when(ready.length > 1 && !this.landing, (e) => e.child(this.btn(t, "land:all", `Land all ${ready.length}`, async (cx) => {
           for (const [a] of ready) { await this.landAsk(a, cx); if (!/^landed/.test(this.flash)) break; } }, true))))
       .when(!!this.landErr, (e) => e.child(sans(11, t.blocked, this.landErr)))
@@ -242,7 +251,19 @@ export default class TaskBoard extends View {
           .when(v.landable, (e) => e.child(this.btn(t, `land:${a.id}:go`, this.landing === a.id ? "Landing…" : "Land", (cx) => this.landAsk(a, cx), true)))
           .when(a.state === "waiting", (e) => e.child(this.btn(t, `land:${a.id}:no`, "Decline", () => this.declineLand(a))))
           .children(v.prs.filter((p) => p.status !== "landed").map((p) => this.btn(t, `land:${a.id}:pr${p.pr}`, `↗ ${p.ref}`, () => exec("open", [p.url])))))
-        .when(this.reply?.land === a.id, (e) => e.child(sans(11, t.accent, "Why hold it? Type, then ↵")).child(this.replyBox(t)))));
+        .when(this.reply?.land === a.id, (e) => e.child(sans(11, t.accent, "Why hold it? Type, then ↵")).child(this.replyBox(t)))))
+      // a card's own landing gate: Approve tells the card, and its lead lands the PR through the hook as usual
+      .children(gates.map((x) => {
+        const key = `${x.task}/${x.card}`, tk = this.tasks.find((y) => y.id === x.task), c = tk?.cards.find((y) => y.id === x.card);
+        return v_flex().id(`landgate:${key}`).w_full().p(8).gap(4).rounded(7).border_1().border_color(t.working).bg(t.raised)
+          .child(h_flex().w_full().gap(8).child(sans(12, t.foreground, x.title).font_semibold().flex_1().min_w(0).truncate()).child(mono(10, t.dim, `${x.card} · ${x.line.slice(0, 24)}`).flex_none()))
+          .child(sans(11, t.muted, `${x.gate.kind}: ${x.headline}`).w_full())
+          .child(h_flex().w_full().gap(4)
+            .child(this.btn(t, `landgate:${key}:ok`, "Approve", (cx) => this.decide(key, "approve", tk, c, x.gate, cx), true))
+            .child(this.btn(t, `landgate:${key}:no`, "Decline", () => { this.reply = { gate: key, task: x.task, card: x.card, at: x.gate.at }; this.answer.focus(); }))
+            .children(x.links.map((l, i) => this.btn(t, `landgate:${key}:link${i}`, `↗ ${l.label.length > 26 ? `${l.label.slice(0, 25)}…` : l.label}`, () => exec("open", [l.url])))))
+          .when(this.reply?.gate === key, (e) => e.child(sans(11, t.accent, "Why decline? Type, then ↵")).child(this.replyBox(t)));
+      }));
   }
 
   // each session's newest step (its words, else the tool it is running): every poll while working, else every 20s
@@ -294,7 +315,12 @@ export default class TaskBoard extends View {
   send(cx) {
     const text = this.answer.value().trim(), r = this.reply; if (!text || !r) return;
     this.answer.set_value(""); this.reply = null;
-    if (r.land) { this.landAt = 0; return this.act(["ask", "answer", r.land, "--key", "b", "--by", "owner", "--via", "screen", "--note", text], `held: ${r.title}`, cx); }
+    if (r.land) {
+      this.flash = "…"; cx.notify();
+      return askCmd(["answer", r.land, "--key", "b", "--by", "owner", "--via", "screen", "--note", text])
+        .then((x) => { this.flash = x?.code === 0 ? `held: ${r.title}` : `failed: ${lastLine(x)}`; this.landAt = 0; this.readLand(cx); cx.notify(); });
+    }
+    if (r.gate) return this.act(["decline", r.task, r.card, "--at", r.at, text], `declined ${r.card}`, cx);
     this.act([r.question ? "answer" : "send", r.task, r.card, text], `sent to ${r.card}`, cx);
   }
 
@@ -366,7 +392,7 @@ export default class TaskBoard extends View {
       .child(h_flex().w_full().items_center().child(sans(15, t.foreground, "Task board keys").font_semibold().flex_1()).child(sans(11, t.dim, "? or Esc closes this")))
       .child(h_flex().w_full().gap(24).items_start()
         .child(group("Move", [[["j", "k"], "down / up a column"], [["h", "l"], "left / right a column"], [["0"], "the lead"], [["[", "]"], "previous / next task"], [["Esc"], "leave a text box"]]))
-        .child(group("Decide", [[["a"], "Approve (with the box's note)"], [["d"], "Decline (type why first)"], [["r"], "reply in the card's box"], [["o"], "open the card's first link"], [["L"], "Land the top Ready-to-land PR"]])))
+        .child(group("Decide", [[["a"], "Approve (with the box's note)"], [["d"], "Decline (type why first)"], [["r"], "reply in the card's box"], [["o"], "open the card's first link"], [["L", "L"], "Land the top ready ask (press twice)"]])))
       .child(h_flex().w_full().gap(24).items_start()
         .child(group("Ask", [[["s"], "Status in 3 short lines"], [["p", "⏎"], "Peek at the terminal"], [["⌘."], "close a peek"]]))
         .child(group("Board", [[["n"], "new task"], [["N"], "Next lead"], [["f"], "fold the task list"], [["R"], "recheck MCP"]])))
@@ -412,8 +438,11 @@ export default class TaskBoard extends View {
     else if (a === "help") this.openHelp();
     else if (a === "recheck" && tk && this.mcp?.[tk.cwd] && !this.mcp[tk.cwd].busy) { this.mcp[tk.cwd].at = 0; this.readMcp(cx); }
     else if (a === "land") {
+      // a second press within 3 s lands: one stray key never lands PRs you have not looked at
       const top = (this.land ?? []).find((x) => landView(x, this.landViews ?? {}).landable);
-      if (top) this.landAsk(top, cx); else this.flash = "nothing ready to land";
+      if (!top) this.flash = "nothing ready to land";
+      else if (this.landArm?.id === top.id && Date.now() - this.landArm.at < 3000) { this.landArm = null; this.landAsk(top, cx); }
+      else { this.landArm = { id: top.id, at: Date.now() }; this.flash = `press L again to land: ${top.title}`; }
     }
     else if (a === "escape") { if (this.next) this.next = null; else this.selId = null; }
     else if (tk) this.cardKey(a, tk, cx);

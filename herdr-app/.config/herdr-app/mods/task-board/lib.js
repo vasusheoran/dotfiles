@@ -265,18 +265,21 @@ export const keyAction = (keystroke) => KEYS[keystroke] ?? null;
 // and Land asks the landing hook itself before it lands each one, so the hook's rules stay the only rules.
 const PASSED = ["SUCCESS", "SKIPPED", "NEUTRAL"];
 export const checksPass = (rollup) => Array.isArray(rollup) && rollup.every((c) => PASSED.includes(String(c.conclusion ?? c.state ?? "").toUpperCase()));
-const running = (rollup) => Array.isArray(rollup) && rollup.some((c) => !c.conclusion && !c.state);
+const WAITING = ["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS"];
+const running = (rollup) => Array.isArray(rollup) && rollup.some((c) => !c.conclusion && (!c.state || WAITING.includes(String(c.state).toUpperCase())));
 
 // one PR of an ask, as GitHub shows it now (views: "<repo>#<n>" -> gh pr view state, headRefOid, statusCheckRollup)
 function prStatus(p, v) {
   if (p.progress === "landed" || v?.state === "MERGED") return ["landed", "landed"];
   if (p.key === "b") return ["held", "held by you"];
+  if (p.key === "a" && p.by && p.by !== "owner") return ["not-yours", "answered by the lead; the hook needs the owner's answer"];
   if (!v) return ["reading", "reading GitHub…"];
   if (v.state === "CLOSED") return ["closed", "the PR was closed"];
   if (running(v.statusCheckRollup)) return ["running", "checks still running"];
   if (!checksPass(v.statusCheckRollup)) return ["red", "checks did not pass"];
+  // the ask records the head it approved and its progress refuses another, so new commits need a new ask
+  if (v.headRefOid !== p.head) return ["moved", "new commits since the ask; the lead has to ask again"];
   if (p.progress === "failed") return ["failed", p.reason || "the last try failed"];
-  if (v.headRefOid !== p.head) return ["moved", "new commits since the ask; the hook checks the diff"];
   return ["ready", "checks passed"];
 }
 
@@ -285,8 +288,13 @@ export function landView(ask, views) {
     return { ref, repo: p.repo, pr: p.pr, url: `https://github.com/${p.repo}/pull/${p.pr}`, status, why }; });
   const left = prs.filter((p) => p.status !== "landed" && p.status !== "held");
   return { id: ask.id, title: ask.title, why: ask.why_you ?? "", ts: ask.ts, state: ask.state, after: ask.after_landing ?? [], prs,
-    landable: left.length > 0 && left.every((p) => ["ready", "moved", "failed"].includes(p.status)) };
+    landable: left.length > 0 && left.every((p) => ["ready", "failed"].includes(p.status)) };
 }
+
+// a card's own landing gate (kinds pr and hooks): Approve tells the card, and its lead lands the PR
+const LAND_KINDS = ["pr", "hooks"];
+export const landGates = (tasks) => tasks.flatMap((t) => (t.cards ?? []).filter((c) => LAND_KINDS.includes(c.gate?.kind))
+  .map((c) => ({ task: t.id, line: t.line, card: c.id, title: c.title, gate: c.gate, headline: headline(c.gate.text), links: gateLinks(c.gate.text) })));
 
 // the PRs Land lands, in the batch's order: not landed, not held
 export const landSteps = (ask, views) => ask.prs.filter((p) => !["landed", "held"].includes(prStatus(p, views[`${p.repo}#${p.pr}`])[0]));
