@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -256,4 +256,21 @@ test("lastAnswer shows the owner's last reply on a card, so a new question reads
   assert.equal(lastAnswer({ decisions: [{ kind: "pr", answer: "declined: tests first" }] }), "You declined the last pr: tests first");
   assert.equal(lastAnswer({ decisions: [] }), "");
   assert.equal(lastAnswer({}), "");
+});
+
+const MCP_LIST = `Checking MCP server health…
+
+canvas: http://127.0.0.1:8618/mcp (HTTP) - ✔ Connected
+aws-mcp: uvx mcp-proxy-for-aws@latest https://aws-mcp.us-east-1.api.aws/mcp --metadata X=y - ! Connected · tools fetch failed — Your session has expired or credentials have changed. Please reauthenticate using 'aws login'.
+db: bash scripts/db-mcp.sh - ✗ Failed to connect
+vault: bash scripts/vault-mcp.sh - ✔ Connected
+`;
+
+test("mcpProblems lists the MCP servers that are not fully up, with what to do", () => {
+  assert.deepEqual(mcpProblems(MCP_LIST), [
+    { name: "aws-mcp", why: "session expired: run aws login" },
+    { name: "db", why: "failed to connect" },
+  ]);
+  assert.deepEqual(mcpProblems("canvas: x - ✔ Connected\n"), []);
+  assert.deepEqual(mcpProblems(""), []);
 });

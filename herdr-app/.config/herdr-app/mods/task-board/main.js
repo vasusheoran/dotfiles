@@ -6,10 +6,10 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, notify, theme, home } from "herdr";
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer } from "./lib.js";
+import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
-const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000;
+const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000, MCP_MS = 120_000;
 const sans = (size, color, text) => div().font_family(SANS).text_size(size).text_color(color).child(text);
 const mono = (size, color, text) => div().font_family(MONO).text_size(size).text_color(color).child(text);
 const FROM_KEY = "task-board.from";
@@ -43,6 +43,7 @@ export default class TaskBoard extends View {
     this.keepLeads();
     this.tellWaiting();
     this.makeBoxes();
+    this.readMcp(cx);
     await Promise.all([this.readPrs(), this.readWhy()]);
     this.wake();
     cx.notify();
@@ -98,6 +99,19 @@ export default class TaskBoard extends View {
     if (verb === "decline" && !note) { this.flash = "Type why in the box, then Decline"; input?.focus(); return; }
     input?.set_value("");
     this.act([verb, tk.id, c.id, "--at", g.at, ...(note ? [note] : [])], verb === "approve" && g.kind === "finish" ? "finish line agreed" : `${verb}d ${c.id}`, cx);
+  }
+
+  // MCP servers the task's folder uses (db, vault, aws-mcp…) that are down: `claude mcp list` there, every 2 min, one at a time
+  readMcp(cx) {
+    const m = (this.mcp ??= {}), now = Date.now();
+    for (const cwd of new Set(this.tasks.map((t) => t.cwd))) {
+      if (m[cwd]?.busy || now - (m[cwd]?.at ?? 0) < MCP_MS) continue;
+      m[cwd] = { ...m[cwd], busy: true, at: now };
+      exec("claude", ["mcp", "list"], { cwd, timeout: 60000 }).then((r) => {
+        m[cwd] = { at: Date.now(), problems: r?.code === 0 ? mcpProblems(r.stdout) : m[cwd]?.problems ?? [] };
+        cx.notify();
+      }).catch(() => { m[cwd] = { at: Date.now(), problems: m[cwd]?.problems ?? [] }; });
+    }
   }
 
   async readPrs() {
@@ -255,6 +269,9 @@ export default class TaskBoard extends View {
       .child(h_flex().w_full().gap(8).items_center().child(sans(15, t.foreground, tk.line).font_semibold().flex_1().min_w(0).truncate())
         .child(this.btn(t, "stop", "Stop task", (cx) => this.act(["stop", tk.id], `stopped ${tk.id}`, cx))))
       .child(this.finishLine(t, tk))
+      .when(!!this.mcp?.[tk.cwd]?.problems?.length, (e) => e.child(h_flex().w_full().gap(6).items_center()
+        .child(mono(10, t.blocked, "MCP down").flex_none())
+        .child(sans(11, t.foreground, this.mcp[tk.cwd].problems.map((p) => `${p.name}: ${p.why}`).join(" · ")).flex_1().min_w(0).truncate())))
       .child(h_flex().w_full().gap(8).items_center().p(6).rounded(6).border_1().border_color(t.working)
         .child(mono(11, t.working, `Lead · ${leadState(lead)}`).flex_none())
         .child(sans(11, t.muted, leadWhy).flex_1().min_w(0).truncate())

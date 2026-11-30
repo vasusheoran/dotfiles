@@ -177,3 +177,15 @@ export function lastAnswer(card) {
   if (!m) return `You answered: ${d.answer}`;
   return `You ${m[1]} the last ${d.kind}${m[2] ? `: ${m[2]}` : ""}`;
 }
+
+// `claude mcp list` lines ("name: command - ✔ Connected"): the servers that are not fully up, and what to do
+export function mcpProblems(text) {
+  const out = [];
+  for (const line of String(text ?? "").split("\n")) {
+    const m = line.match(/^([\w.-]+): .* - (✔|!|✗) (.*)$/);
+    if (!m || m[2] === "✔") continue;
+    const why = /aws login/.test(m[3]) ? "session expired: run aws login" : m[3].replace(/^Connected · /, "").split(" — ")[0].trim().toLowerCase();
+    out.push({ name: m[1], why });
+  }
+  return out;
+}
