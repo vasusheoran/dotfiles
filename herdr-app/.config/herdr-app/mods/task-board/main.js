@@ -42,6 +42,7 @@ export default class TaskBoard extends View {
     if (!this.tasks.some((t) => t.id === this.sel)) this.sel = this.tasks[0]?.id ?? null;
     this.keepLeads();
     this.tellWaiting();
+    this.makeBoxes();
     await Promise.all([this.readPrs(), this.readWhy()]);
     this.wake();
     cx.notify();
@@ -75,18 +76,21 @@ export default class TaskBoard extends View {
   }
 
   // a waiting card's own reply box: Enter asks (or answers a question); Approve and Decline send what is typed as their note
-  box(key, ctx) {
-    (this.ctx ??= {})[key] = ctx;
-    const inputs = (this.inputs ??= {});
-    if (!inputs[key]) {
-      inputs[key] = InputState.new({ placeholder: ctx.question ? "Your answer, then ↵" : "Ask (↵), or a note for Approve / Decline" });
+  // made in the poll, because input state cannot be made during render
+  makeBoxes() {
+    const inputs = (this.inputs ??= {}), ctx = (this.ctx ??= {});
+    for (const t of this.tasks) for (const [id, x] of [["lead", t.lead], ...t.cards.map((c) => [c.id, c])]) {
+      const key = `${t.id}/${id}`, q = x?.gate?.kind === "question";
+      if (!x?.gate) continue;
+      ctx[key] = { task: t.id, card: id, question: q };
+      if (inputs[key]) continue;
+      inputs[key] = InputState.new({ placeholder: q ? "Your answer, then ↵" : "Ask (↵), or a note for Approve / Decline" });
       inputs[key].on("submit", (_e, cx) => {
-        const text = inputs[key].value().trim(), c = this.ctx[key]; if (!text) return;
+        const text = inputs[key].value().trim(), c = ctx[key]; if (!text) return;
         inputs[key].set_value("");
         this.act([c.question ? "answer" : "send", c.task, c.card, text], `sent to ${c.card}`, cx);
       });
     }
-    return inputs[key];
   }
 
   decide(key, verb, tk, c, g, cx) {
@@ -189,7 +193,7 @@ export default class TaskBoard extends View {
     if (g && !q) { acts.push(this.btn(t, `${key}:ok`, "Approve", (cx) => this.decide(key, "approve", tk, c, g, cx), true));
       acts.push(this.btn(t, `${key}:no`, "Decline", (cx) => this.decide(key, "decline", tk, c, g, cx))); }
     if (c.session && !g) acts.push(this.btn(t, `${key}:tell`, "Tell", () => { this.reply = { task: tk.id, card: c.id, question: false }; this.answer.focus(); }));
-    const box = g ? this.box(key, { task: tk.id, card: c.id, question: q }) : null;
+    const box = g ? this.inputs?.[key] : null;
     return v_flex().id(key).w_full().flex_none().p(8).gap(4).rounded(7).border_1().border_color(c.col === "needs" || c.col === "stalled" ? t.accent : t.border).bg(t.raised)
       .child(sans(12, t.foreground, c.title).font_semibold().w_full().max_h(34).overflow_hidden())
       .child(h_flex().w_full().gap(6).child(mono(10, t.dim, tag).flex_1().min_w(0).truncate()).when(c.col === "working", (e) => e.child(mono(10, t.dim, ago(c.created, Date.now())).flex_none())))
