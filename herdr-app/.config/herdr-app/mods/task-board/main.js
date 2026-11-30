@@ -13,6 +13,7 @@ const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000, MCP_MS = 120_000;
 const sans = (size, color, text) => div().font_family(SANS).text_size(size).text_color(color).child(text);
 const mono = (size, color, text) => div().font_family(MONO).text_size(size).text_color(color).child(text);
 const FROM_KEY = "task-board.from";
+const STATUS_ASK = "Status? Reply in at most 3 short lines: what is done, what you are doing, what is next.";
 const EPICS_QUERY = 'query { search(query: "repo:zakshahq/kuchbhi is:issue is:open in:title Epic", type: ISSUE, first: 100) { nodes { ... on Issue { number title subIssues(first: 100) { nodes { number state repository { nameWithOwner } } } } } } }';
 const task = (args) => { const [cmd, argv] = cliArgv(args); return exec(cmd, argv); };
 
@@ -133,7 +134,7 @@ export default class TaskBoard extends View {
   // each session's newest step (its words, else the tool it is running): every poll while working, else every 20s
   async readWhy() {
     const terms = this.terms(), now = Date.now(), items = this.tasks.flatMap((t) => [{ key: `${t.id}/lead`, cwd: t.cwd, ...t.lead }, ...t.cards.map((c) => ({ key: `${t.id}/${c.id}`, cwd: t.cwd, ...c }))]);
-    const due = items.filter((x) => x.session && now - (this.why[x.key]?.at ?? 0) >= (terms[x.terminal]?.status === "working" ? POLL_MS - 500 : WHY_MS));
+    const due = items.filter((x) => x.session && now - (this.why[x.key]?.at ?? 0) >= (terms[x.terminal]?.status === "working" || this.asked?.[x.key] ? POLL_MS - 500 : WHY_MS));
     await Promise.all(due.map(async (x) => {
       // only the last few assistant lines: one tool result (a screenshot) can be bigger than any fixed tail
       const log = await exec("sh", ["-c", 'tail -c 8000000 "$1" | grep -F \'"type":"assistant"\' | tail -n 5', "sh", logPath(home(), x.cwd, x.session)]).catch(() => null);
@@ -237,6 +238,7 @@ export default class TaskBoard extends View {
         .on_click((_e, cx) => { cx.stop_propagation(); this.leadFolded = !folded; cx.notify(); }).child(folded ? "▸" : "▾"))
       .child(mono(11, t.working, `Lead · ${leadState(lead)}`).flex_none())
       .child(folded ? sans(11, t.muted, why).flex_1().min_w(0).truncate() : div().flex_1())
+      .when(!!tk.lead?.session, (e) => e.child(this.btn(t, "lead:status", "Status", (cx) => { this.leadFolded = false; (this.asked ??= {})[`${tk.id}/lead`] = true; this.act(["send", tk.id, "lead", STATUS_ASK], "asked the lead for status", cx); })))
       .when(!!tk.lead?.terminal, (e) => e.child(this.btn(t, "lead:peek", "Peek", () => run("terminal.peek", { terminal: tk.lead.terminal }))));
     return v_flex().w_full().gap(6).p(6).rounded(6).border_1().border_color(t.working).child(top)
       .when(!folded && !!full, (e) => e.child(sans(12, t.foreground, full).w_full().max_h(126).overflow_hidden()))
@@ -265,6 +267,7 @@ export default class TaskBoard extends View {
     if (c.col === "queued") acts.push(this.btn(t, `${key}:start`, "Start now", (cx) => this.act(["card", "start", tk.id, c.id], `started ${c.id}`, cx)));
     if (g && !q) { acts.push(this.btn(t, `${key}:ok`, "Approve", (cx) => this.decide(key, "approve", tk, c, g, cx), true));
       acts.push(this.btn(t, `${key}:no`, "Decline", (cx) => this.decide(key, "decline", tk, c, g, cx))); }
+    if (c.session) acts.push(this.btn(t, `${key}:status`, "Status", (cx) => { (this.asked ??= {})[key] = true; this.act(["send", tk.id, c.id, STATUS_ASK], `asked ${c.id} for status`, cx); }));
     if (c.session && !g) acts.push(this.btn(t, `${key}:tell`, "Tell", () => { this.reply = { task: tk.id, card: c.id, question: false }; this.answer.focus(); }));
     const box = g ? this.inputs?.[key] : null;
     return v_flex().id(key).w_full().flex_none().p(8).gap(4).rounded(7).border_1().border_color(c.col === "needs" || c.col === "stalled" ? t.accent : t.border).bg(t.raised)
@@ -282,7 +285,12 @@ export default class TaskBoard extends View {
         this.btn(t, `${key}:link${i}`, `${/\.(mp4|mov|webm)$/i.test(l.url) ? "▶ " : "↗ "}${l.label.length > 26 ? `${l.label.slice(0, 25)}…` : l.label}`, () => exec("open", [l.url]))))))
       .when(long, (e) => e.child(div().id(`${key}:more`).text_size(11).text_color(t.accent).cursor_pointer()
         .on_click((_e, cx) => { cx.stop_propagation(); (this.expanded ??= {})[key] = !open; cx.notify(); }).child(open ? "Less" : "Details")))
-      .when(!g && !!why, (e) => e.child(h_flex().w_full().gap(4).child(sans(11, c.col === "working" ? t.working : t.dim, c.col === "working" ? "Now" : "Last").flex_none()).child(sans(11, t.muted, why).flex_1().min_w(0).truncate())))
+      // after Status, the card shows the session's last message in full instead of one line
+      .when(!g && !!this.asked?.[key] && !!this.why[key]?.full, (e) => e.child(v_flex().w_full().gap(2)
+        .child(h_flex().w_full().child(sans(11, t.working, "Last message").flex_1()).child(div().id(`${key}:hide`).text_size(11).text_color(t.accent).cursor_pointer()
+          .on_click((_e, cx) => { cx.stop_propagation(); delete this.asked[key]; cx.notify(); }).child("Hide")))
+        .child(sans(11, t.foreground, this.why[key].full).w_full().max_h(84).overflow_hidden())))
+      .when(!g && !this.asked?.[key] && !!why, (e) => e.child(h_flex().w_full().gap(4).child(sans(11, c.col === "working" ? t.working : t.dim, c.col === "working" ? "Now" : "Last").flex_none()).child(sans(11, t.muted, why).flex_1().min_w(0).truncate())))
       .when(replying, (e) => e.child(this.replyBox(t)))
       .when(acts.length > 0, (e) => e.child(h_flex().w_full().flex_wrap().gap(4).children(acts)))
       .when(!!box, (e) => e.child(Input.new(box).w_full().h(28).px(6).rounded(5).border_1().border_color(t.accent).bg(t.background).text_size(12)));
