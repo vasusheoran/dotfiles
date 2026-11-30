@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, notify, theme, home } from "herdr";
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState } from "./lib.js";
+import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000;
@@ -220,6 +220,7 @@ export default class TaskBoard extends View {
     return v_flex().id(key).w_full().flex_none().p(8).gap(4).rounded(7).border_1().border_color(c.col === "needs" || c.col === "stalled" ? t.accent : t.border).bg(t.raised)
       .child(sans(12, t.foreground, c.title).font_semibold().w_full().max_h(34).overflow_hidden())
       .child(h_flex().w_full().gap(6).child(mono(10, t.dim, tag).flex_1().min_w(0).truncate()).when(c.col === "working", (e) => e.child(mono(10, t.dim, ago(c.created, Date.now())).flex_none())))
+      .when(!!g && !!lastAnswer(c), (e) => e.child(sans(11, t.dim, lastAnswer(c)).w_full().truncate()))
       .when(!!g, (e) => e.child(sans(12, t.foreground, `${g.kind}: ${open ? g.text : headline(g.text)}`).w_full()))
       .when(links.length > 0, (e) => e.child(h_flex().w_full().flex_wrap().gap(4).children(links.map((l, i) =>
         this.btn(t, `${key}:link${i}`, `${/\.(mp4|mov|webm)$/i.test(l.url) ? "▶ " : "↗ "}${l.label.length > 26 ? `${l.label.slice(0, 25)}…` : l.label}`, () => exec("open", [l.url]))))))

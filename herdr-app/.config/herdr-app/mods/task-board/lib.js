@@ -169,3 +169,11 @@ export function leadState(term) {
   return { working: "working", done: "waiting on its cards", idle: "waiting on its cards", blocked: "stuck at a prompt: Peek" }[term.status]
     ?? "no status: a prompt may be waiting, Peek";
 }
+
+// the owner's last decision on a card, in one line
+export function lastAnswer(card) {
+  const d = card?.decisions?.at(-1); if (!d) return "";
+  const m = String(d.answer).match(/^(approved|declined)(?:: (.*))?$/);
+  if (!m) return `You answered: ${d.answer}`;
+  return `You ${m[1]} the last ${d.kind}${m[2] ? `: ${m[2]}` : ""}`;
+}

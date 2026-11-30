@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -247,4 +247,13 @@ test("leadState says what the lead is doing in the owner's words, never a bare '
   assert.equal(leadState({ state: "live", status: "blocked" }), "stuck at a prompt: Peek");
   assert.equal(leadState({ state: "live" }), "no status: a prompt may be waiting, Peek");
   assert.equal(leadState(undefined), "not running: Tell resumes it");
+});
+
+test("lastAnswer shows the owner's last reply on a card, so a new question reads as new", () => {
+  assert.equal(lastAnswer({ decisions: [{ kind: "question", answer: "old" }, { kind: "question", answer: "test flight has 1.6.1 not in distribution" }] }),
+    "You answered: test flight has 1.6.1 not in distribution");
+  assert.equal(lastAnswer({ decisions: [{ kind: "publish", answer: "approved" }] }), "You approved the last publish");
+  assert.equal(lastAnswer({ decisions: [{ kind: "pr", answer: "declined: tests first" }] }), "You declined the last pr: tests first");
+  assert.equal(lastAnswer({ decisions: [] }), "");
+  assert.equal(lastAnswer({}), "");
 });
