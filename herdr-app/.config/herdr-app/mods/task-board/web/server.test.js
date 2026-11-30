@@ -148,10 +148,22 @@ test("the state lists Ready to land: the owner's landing asks with each PR's sta
   assert.deepEqual(s.land.gates.map((g) => [g.task, g.card, g.headline]), [["device-apps", "c4", "Land PR #1431 on main?"]]);
 });
 
+// Land answers at once (a batch can outlast the proxy's timeout) and the state reports how it ended
+const landed = async (cookie) => {
+  for (let i = 0; i < 100; i++) {
+    const s = await (await fetch(base + "/api/state", { headers: { cookie } })).json();
+    if (!s.land.running && s.land.last) return s.land.last;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error("Land did not finish");
+};
+
 test("Land records the owner's answer, asks the landing hook, lands the PR and records it", async () => {
   const cookie = await login(); writeFileSync(log, "");
-  const r = await post("/api/land", { id: "a-9", action: "land" }, { cookie }), j = await r.json();
-  assert.equal(r.status, 200); assert.equal(j.msg, "landed. Next: roll stage");
+  const r = await post("/api/land", { id: "a-9", action: "land" }, { cookie });
+  assert.equal(r.status, 202);
+  const last = await landed(cookie);
+  assert.deepEqual([last.id, last.ok, last.msg], ["a-9", true, "landed. Next: roll stage"]);
   const calls = readFileSync(log, "utf8");
   assert.match(calls, /^work ask answer a-9 --key a --by owner --via screen --note /m);
   assert.match(calls, /^hook$/m);
@@ -162,8 +174,9 @@ test("Land records the owner's answer, asks the landing hook, lands the PR and r
 test("a hook refusal comes back to the phone with its reason, and gh never lands the PR", async () => {
   const cookie = await login(); writeFileSync(log, ""); writeFileSync(join(dir, "verdict.json"), verdict("deny", "checks are red"));
   try {
-    const r = await post("/api/land", { id: "a-9", action: "land" }, { cookie });
-    assert.equal(r.status, 409); assert.equal((await r.json()).error, "o/r#7 not landed: checks are red");
+    assert.equal((await post("/api/land", { id: "a-9", action: "land" }, { cookie })).status, 202);
+    const last = await landed(cookie);
+    assert.deepEqual([last.ok, last.msg], [false, "o/r#7 not landed: checks are red"]);
     assert.doesNotMatch(readFileSync(log, "utf8"), /gh pr merge/);
   } finally { writeFileSync(join(dir, "verdict.json"), verdict("allow")); }
 });
@@ -186,4 +199,16 @@ test("Decline needs a reason and records Hold with it; Land needs a session and 
   assert.match(readFileSync(log, "utf8"), /^work ask answer a-9 --key b --by owner --via screen --note too risky today$/m);
   assert.equal((await post("/api/land", { id: "a-9", action: "land" })).status, 401);
   assert.equal((await post("/api/land", { id: "a-9", action: "land" }, { cookie, origin: "https://evil.example" })).status, 403);
+});
+
+test("Decline holds only an ask still waiting for the owner, and a body that is not JSON gets a 400", async () => {
+  const cookie = await login(); writeFileSync(log, "");
+  writeFileSync(join(dir, "asks.json"), JSON.stringify([{ ...ASKS[0], state: "approved", prs: [{ ...ASKS[0].prs[0], key: "a", by: "owner" }] }]));
+  try {
+    const r = await post("/api/land", { id: "a-9", action: "decline", text: "too late" }, { cookie });
+    assert.equal(r.status, 409); assert.match((await r.json()).error, /already answered/);
+  } finally { writeFileSync(join(dir, "asks.json"), JSON.stringify(ASKS)); }
+  assert.doesNotMatch(readFileSync(log, "utf8"), /ask answer/);
+  const bad = await fetch(base + "/api/land", { method: "POST", headers: { "content-type": "application/json", origin: `http://${host}`, cookie }, body: "{not json" });
+  assert.equal(bad.status, 400);
 });

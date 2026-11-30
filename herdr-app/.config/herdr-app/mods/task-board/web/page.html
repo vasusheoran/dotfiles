@@ -73,6 +73,8 @@ async function load() {
     if (r.status === 401) { S.signedIn = false; return render(); }
     if (!r.ok) throw new Error(String(r.status));
     S.data = await r.json(); S.at = Date.now(); S.signedIn = true;
+    // a landing ends in the background; say how it went once
+    const last = S.data.land?.last; if (last && last.at !== S.landSeen) { if (S.landSeen !== undefined) toast(last.msg, !last.ok); S.landSeen = last.at; }
     // card ids repeat across tasks, so a closed task never hands its open card to another task
     if (!S.data.tasks.some((t) => t.id === S.task)) { S.task = (S.data.tasks.find((t) => t.needs.length) ?? S.data.tasks[0])?.id ?? null; if (S.card) { S.card = null; S.view = "board"; } }
   } catch { /* no connection: keep the last data; the stamp turns amber */ }
@@ -130,7 +132,7 @@ function landRows() {
     <div class="q">${a.landable ? "Ready: tap to land" : esc(a.prs.find((p) => !["ready", "landed", "held"].includes(p.status))?.why ?? "")}</div></button>`;
   const gate = (g) => `<button class="card land" data-gate="${esc(g.task)}" data-gate-card="${esc(g.card)}"><div class="ttl">${esc(g.title)}</div>
     <div class="meta">${esc(g.line)} · ${esc(g.card)}</div><div class="q">${esc(g.headline)}</div></button>`;
-  return `<div class="sec land">Ready to land · ${n}</div>${l.asks.map(ask).join("")}${l.gates.map(gate).join("")}`;
+  return `<div class="sec land">Ready to land · ${n}${l.running ? " · landing…" : ""}</div>${l.asks.map(ask).join("")}${l.gates.map(gate).join("")}`;
 }
 
 function landDetail(a) {
@@ -152,7 +154,7 @@ async function landPost(body) {
   try {
     const r = await fetch("/api/land", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
-    if (r.ok) { toast(body.action === "land" ? j.msg : "Held"); S.view = "board"; S.land = null; } else toast(j.error || "That did not go through", true);
+    if (r.ok) { toast(body.action === "land" ? "Landing… the board shows how it went" : "Held"); S.view = "board"; S.land = null; } else toast(j.error || "That did not go through", true);
   } catch { toast("No connection to the Mac", true); }
   S.busy = false; await load();
 }

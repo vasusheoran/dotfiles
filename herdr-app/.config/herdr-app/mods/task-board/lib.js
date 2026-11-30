@@ -330,6 +330,8 @@ export async function land(a, views, { exec, hook, cwd, say = () => {} }) {
     const pr = await now();
     if (!pr?.headRefOid) return done(false, `not landed: could not read ${ref} from GitHub`);
     if (pr.state === "MERGED") { if (!(await record())) return { ok: false, msg: `${ref} landed, but the ask did not record it` }; continue; } // landed elsewhere since the last read
+    // the hook may accept a new head with the same diff; the owner approved this head only
+    if (pr.headRefOid !== p.head) return fail("new commits since the ask; the lead has to ask again");
     const h = await exec("sh", ["-c", 'printf %s "$1" | bash "$2"', "sh", hookInput(p.repo, p.pr, pr.headRefOid, cwd), hook]).catch(() => null);
     const verdict = hookVerdict(h?.stdout ?? "");
     if (!verdict.ok) return fail(verdict.why);

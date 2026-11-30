@@ -47,7 +47,7 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
   // Ready to land (kuchbhi#1435): the owner's landing asks and each PR as GitHub shows it. The page polls every 5s, so the
   // list is read at most every 30s; Land and Decline always read it again, so nothing lands on old data.
   const LAND_MS = 30_000, hook = join(home, "workspace/vasu/homelab/scripts/claude-global/merge-green.sh");
-  let landCache = null, landing = false;
+  let landCache = null, landing = null, landLast = null;
   const readLand = async () => {
     const r = await run("work", ["ask", "open", "--kind", "merge"], env); let asks = [];
     try { asks = JSON.parse(r.stdout); } catch {}
@@ -67,7 +67,7 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
 
   async function state() {
     const [ts, tm] = await Promise.all([tasks(), terms()]);
-    return { at: Date.now(), land: { asks: await landList(), gates: landGates(ts).map((g) => ({ task: g.task, line: g.line, card: g.card, title: g.title, headline: g.headline })) },
+    return { at: Date.now(), land: { running: landing, last: landLast, asks: await landList(), gates: landGates(ts).map((g) => ({ task: g.task, line: g.line, card: g.card, title: g.title, headline: g.headline })) },
       tasks: await Promise.all(ts.map(async (t) => {
       const g = columns(t, { terms: tm, prs: {} });
       const gateOf = (x) => (x ? { kind: x.kind, text: x.text, at: x.at, headline: headline(x.text), links: gateLinks(x.text).map((l) => ({ label: l.label, href: safeHref(l.url) })).filter((l) => l.href), commands: gateCommands(x.text) } : null);
@@ -123,25 +123,33 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
         const r = await run("work", ["task", ...args], env);
         return send(res, r.code === 0 ? 200 : 409, { ok: r.code === 0, out: r.stdout.trim(), error: r.stderr.trim().split("\n").pop() ?? "" });
       }
+      // Land answers 202 at once and lands in the background (a batch can outlast the proxy's timeout); the state's
+      // land.running and land.last report it. One landing at a time; Decline only holds an ask still waiting for the owner.
       if (req.method === "POST" && url.pathname === "/api/land") {
         const b = await body(req);
+        if (!b || typeof b.id !== "string") return send(res, 400, { error: "the phone cannot do that" });
         if (landing) return send(res, 409, { error: "a landing is already running" });
-        landing = true; landCache = null;
+        landing = b.id; landCache = null;
+        let bg = false;
         try {
-          const { asks, views } = await readLand(), a = asks.find((x) => x.id === b?.id);
+          const { asks, views } = await readLand(), a = asks.find((x) => x.id === b.id);
           if (!a) return send(res, 404, { error: "no such landing ask; it may have landed or closed" });
           if (b.action === "decline") {
             const text = String(b.text ?? "").trim();
             if (!text) return send(res, 400, { error: "write why, then Decline" });
+            if (a.state !== "waiting") return send(res, 409, { error: "already answered; the ask cannot be held from here" });
             const r = await run("work", ["ask", "answer", a.id, "--key", "b", "--by", "owner", "--via", "screen", "--note", text], env);
             return send(res, r.code === 0 ? 200 : 409, r.code === 0 ? { ok: true, msg: "held" } : { error: r.stderr.trim().split("\n").pop() || "the ask did not record it" });
           }
           if (b.action !== "land") return send(res, 400, { error: "the phone cannot do that" });
           const v = landView(a, views), stop = v.prs.find((p) => !["ready", "failed", "landed", "held"].includes(p.status));
           if (!v.landable) return send(res, 409, { error: stop ? `${stop.ref}: ${stop.why}` : "nothing left to land" });
-          const out = await land(a, views, { exec: (cmd, args) => run(cmd, args, env), hook, cwd: home });
-          return send(res, out.ok ? 200 : 409, out.ok ? { ok: true, msg: out.msg } : { error: out.msg });
-        } finally { landing = false; landCache = null; }
+          bg = true; landLast = null;
+          land(a, views, { exec: (cmd, args) => run(cmd, args, env), hook, cwd: home })
+            .catch((e) => ({ ok: false, msg: `not landed: ${e?.message ?? e}` }))
+            .then((out) => { landLast = { id: a.id, title: a.title, ok: out.ok, msg: out.msg, at: Date.now() }; landing = null; landCache = null; });
+          return send(res, 202, { ok: true, msg: "landing" });
+        } finally { if (!bg) { landing = null; landCache = null; } }
       }
       if (req.method === "GET" && url.pathname === "/file") {
         const p = url.searchParams.get("p") ?? "", real = safeFile(p.startsWith("~/") ? join(home, p.slice(2)) : p, roots);

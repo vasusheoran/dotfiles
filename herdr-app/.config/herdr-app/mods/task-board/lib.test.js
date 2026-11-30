@@ -517,14 +517,14 @@ test("shift-L lands the top ready card", () => {
 });
 
 // Land, shared by the desk board and the phone page (kuchbhi#1435): a fake exec stands in for work, gh and the hook
-const fakeExec = ({ verdict = "allow", mergeCode = 0, after = "OPEN", answerCode = 0 } = {}) => {
+const fakeExec = ({ verdict = "allow", mergeCode = 0, after = "OPEN", answerCode = 0, head = H } = {}) => {
   const calls = [], tried = new Set();
   const exec = async (cmd, args) => {
     calls.push([cmd, ...args].join(" "));
     if (cmd === "work" && args[1] === "answer") return { code: answerCode, stdout: "", stderr: answerCode ? "no such ask" : "" };
     if (cmd === "work") return { code: 0, stdout: "", stderr: "" };
     if (cmd === "sh") return { code: 0, stdout: JSON.stringify({ hookSpecificOutput: { permissionDecision: verdict, permissionDecisionReason: "merge-green: checks are red" } }), stderr: "" };
-    if (args[1] === "view") return { code: 0, stdout: JSON.stringify({ headRefOid: H, state: tried.has(args[2]) ? after : "OPEN" }), stderr: "" };
+    if (args[1] === "view") return { code: 0, stdout: JSON.stringify({ headRefOid: head, state: tried.has(args[2]) ? after : "OPEN" }), stderr: "" };
     if (args[1] === "merge") { tried.add(args[2]); return { code: mergeCode, stdout: "", stderr: mergeCode ? "GitHub said no" : "" }; }
     return { code: 1, stdout: "", stderr: "unexpected" };
   };
@@ -566,4 +566,12 @@ test("an approved ask skips the answer, and a failed gh call on a PR GitHub show
   assert.ok(!f.calls.some((c) => c.startsWith("work ask answer")));
   assert.ok(f.calls.includes("work ask progress a-1 --pr o/r#7 --state landed"));
   assert.equal(out.ok, true);
+});
+
+test("a PR whose head moved since the ask is refused before the hook runs, so nothing lands at a head the owner never saw", async () => {
+  const f = fakeExec({ head: H2 });
+  const out = await land(ask({ state: "approved" }), { "o/r#7": view() }, opts(f));
+  assert.ok(!f.calls.some((c) => c.startsWith("sh ") || c.startsWith("gh pr merge")));
+  assert.ok(f.calls.includes("work ask progress a-1 --pr o/r#7 --state failed --reason new commits since the ask; the lead has to ask again"));
+  assert.equal(out.ok, false);
 });
