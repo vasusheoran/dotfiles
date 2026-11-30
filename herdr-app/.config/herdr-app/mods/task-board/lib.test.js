@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -238,4 +238,13 @@ test("nextLeads leaves out what an open task already names", () => {
 test("lastActivity names an MCP tool by its own short name, and reads a url when nothing else says what for", () => {
   assert.equal(lastActivity(entry([{ type: "tool_use", name: "mcp__claude-in-chrome__browser_batch", input: { actions: [] } }])), "browser_batch");
   assert.equal(lastActivity(entry([{ type: "tool_use", name: "mcp__claude-in-chrome__navigate", input: { url: "https://instagram.com/zakshahq" } }])), "navigate: https://instagram.com/zakshahq");
+});
+
+test("leadState says what the lead is doing in the owner's words, never a bare 'done'", () => {
+  assert.equal(leadState({ state: "live", status: "working" }), "working");
+  assert.equal(leadState({ state: "live", status: "done" }), "waiting on its cards");
+  assert.equal(leadState({ state: "live", status: "idle" }), "waiting on its cards");
+  assert.equal(leadState({ state: "live", status: "blocked" }), "stuck at a prompt: Peek");
+  assert.equal(leadState({ state: "live" }), "no status: a prompt may be waiting, Peek");
+  assert.equal(leadState(undefined), "not running: Tell resumes it");
 });

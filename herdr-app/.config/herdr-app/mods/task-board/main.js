@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, notify, theme, home } from "herdr";
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads } from "./lib.js";
+import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000;
@@ -255,7 +255,7 @@ export default class TaskBoard extends View {
         .child(this.btn(t, "stop", "Stop task", (cx) => this.act(["stop", tk.id], `stopped ${tk.id}`, cx))))
       .child(this.finishLine(t, tk))
       .child(h_flex().w_full().gap(8).items_center().p(6).rounded(6).border_1().border_color(t.working)
-        .child(mono(11, t.working, `Lead · ${lead?.state === "live" ? lead.status ?? "no status: a prompt may be waiting, Peek" : "gone"}`).flex_none())
+        .child(mono(11, t.working, `Lead · ${leadState(lead)}`).flex_none())
         .child(sans(11, t.muted, leadWhy).flex_1().min_w(0).truncate())
         .when(!!tk.lead?.terminal, (e) => e.child(this.btn(t, "lead:peek", "Peek", () => run("terminal.peek", { terminal: tk.lead.terminal }))))
         .child(this.btn(t, "lead:tell", "Tell", () => { this.reply = { task: tk.id, card: "lead", question: tk.lead?.gate?.kind === "question" }; this.answer.focus(); })))

@@ -162,3 +162,10 @@ export function nextLeads(items, tasks, max = 8) {
     .map((i) => ({ number: i.content.number, title: i.content.title, status: i.status, priority: i.priority ?? "",
       line: `${i.content.title} (${i.content.repository}#${i.content.number})` }));
 }
+
+// the lead strip's word for its terminal: Herdr's "done" means a finished turn, not a finished task
+export function leadState(term) {
+  if (term?.state !== "live") return "not running: Tell resumes it";
+  return { working: "working", done: "waiting on its cards", idle: "waiting on its cards", blocked: "stuck at a prompt: Peek" }[term.status]
+    ?? "no status: a prompt may be waiting, Peek";
+}
