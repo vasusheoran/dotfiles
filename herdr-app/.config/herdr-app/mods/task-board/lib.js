@@ -53,7 +53,7 @@ export function lastAssistantText(text) {
 // one line of at most 140 characters: the log's text, else the last non-blank screen line
 export function whyText(logText, screen) {
   const src = logText ?? String(screen ?? "").split("\n").map((l) => l.trim()).filter((l) => l && l !== "❯").pop() ?? "";
-  return src.replace(/\s+/g, " ").trim().slice(0, 140);
+  return src.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\s+/g, " ").trim().slice(0, 140);
 }
 
 // Claude Code keeps a session's log in ~/.claude/projects/<cwd with every / and . turned into ->/<session>.jsonl

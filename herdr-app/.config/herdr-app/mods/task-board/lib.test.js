@@ -100,3 +100,7 @@ test("wakes: a card moving into done or stalled wakes the lead once; the first l
 test("cliArgv runs the task script through `work`", () => {
   assert.deepEqual(cliArgv(["send", "t", "c1", "hi"]), ["work", ["task", "send", "t", "c1", "hi"]]);
 });
+
+test("whyText shows a markdown link as its text", () => {
+  assert.equal(whyText("Wrote [poem.txt](vscode://file//x/poem.txt) and set it done.", ""), "Wrote poem.txt and set it done.");
+});
