@@ -313,7 +313,11 @@ export default class TaskBoard extends View {
       .child(this.finishLine(t, tk))
       .when(!!this.mcp?.[tk.cwd]?.problems?.length, (e) => e.child(h_flex().w_full().gap(6).items_center()
         .child(mono(10, t.blocked, "MCP down").flex_none())
-        .child(sans(11, t.foreground, this.mcp[tk.cwd].problems.map((p) => `${p.name}: ${p.why}`).join(" · ")).flex_1().min_w(0).truncate())))
+        .child(sans(11, t.foreground, this.mcp[tk.cwd].problems.map((p) => `${p.name}: ${p.why}`).join(" · ")).flex_1().min_w(0).truncate())
+        .child(this.btn(t, "mcp:recheck", this.mcp[tk.cwd].busy ? "Checking…" : "Recheck", (cx) => {
+          if (this.mcp[tk.cwd].busy) return;
+          this.mcp[tk.cwd].at = 0; this.readMcp(cx);
+        }))))
       .child(this.leadStrip(t, tk, lead, leadWhy));
     const cols = h_flex().w_full().flex_1().min_h(0).gap(8).p(10).items_start().children(COLUMNS.map(([k, label]) =>
       v_flex().id(`col:${k}`).flex_1().min_w(150).h_full().gap(6)
