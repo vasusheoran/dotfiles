@@ -241,3 +241,9 @@ export function gateCommands(text) {
   }
   return out;
 }
+
+// a message to read in full: its lines kept, link targets and markdown marks dropped, blank lines folded, at most 600 characters
+export function fullText(text) {
+  return String(text ?? "").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\*\*|`/g, "")
+    .split("\n").map((l) => l.trimEnd()).filter((l) => l.trim()).join("\n").slice(0, 600);
+}

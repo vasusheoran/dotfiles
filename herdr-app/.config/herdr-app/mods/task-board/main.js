@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, notify, theme, home } from "herdr";
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs } from "./lib.js";
+import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000, MCP_MS = 120_000;
@@ -30,6 +30,13 @@ export default class TaskBoard extends View {
     this.newTask = InputState.new({ placeholder: "New task: one line, then ↵" });
     this.newTask.on("submit", (_e, c) => this.start(c));
     this.answer = InputState.new({ placeholder: "Type, then ↵" });
+    // the lead's reply box is always open: Enter answers its open question, else sends it a message
+    this.leadInput = InputState.new({ placeholder: "Tell the lead, then ↵" });
+    this.leadInput.on("submit", (_e, c) => {
+      const text = this.leadInput.value().trim(), tk = this.tasks.find((x) => x.id === this.sel); if (!text || !tk) return;
+      this.leadInput.set_value("");
+      this.act([tk.lead?.gate?.kind === "question" ? "answer" : "send", tk.id, "lead", text], "sent to the lead", c);
+    });
     this.answer.on("submit", (_e, c) => this.send(c));
     this.poll(cx);
     cx.timer.every(POLL_MS, (c) => this.poll(c));
@@ -132,7 +139,7 @@ export default class TaskBoard extends View {
       const log = await exec("sh", ["-c", 'tail -c 8000000 "$1" | grep -F \'"type":"assistant"\' | tail -n 5', "sh", logPath(home(), x.cwd, x.session)]).catch(() => null);
       let text = log?.code === 0 ? lastActivity(log.stdout) : null, screen = "";
       if (!text && x.terminal) { const s = await exec("hc", ["read", x.terminal, "--lines", "15"]).catch(() => null); screen = s?.code === 0 ? String(s.stdout) : ""; }
-      this.why[x.key] = { text: whyText(text, screen), at: now };
+      this.why[x.key] = { text: whyText(text, screen), full: text ? fullText(text) : whyText(null, screen), at: now };
     }));
   }
 
@@ -222,6 +229,20 @@ export default class TaskBoard extends View {
           .child("↳ groom the board")));
   }
 
+  // the lead: its state in yellow, its last message in full, and a reply box that stays open; folds to one line
+  leadStrip(t, tk, lead, why) {
+    const folded = !!this.leadFolded, full = this.why[`${tk.id}/lead`]?.full ?? why;
+    const top = h_flex().w_full().gap(8).items_center()
+      .child(div().id("lead:fold").text_size(11).text_color(t.working).cursor_pointer().flex_none()
+        .on_click((_e, cx) => { cx.stop_propagation(); this.leadFolded = !folded; cx.notify(); }).child(folded ? "▸" : "▾"))
+      .child(mono(11, t.working, `Lead · ${leadState(lead)}`).flex_none())
+      .child(folded ? sans(11, t.muted, why).flex_1().min_w(0).truncate() : div().flex_1())
+      .when(!!tk.lead?.terminal, (e) => e.child(this.btn(t, "lead:peek", "Peek", () => run("terminal.peek", { terminal: tk.lead.terminal }))));
+    return v_flex().w_full().gap(6).p(6).rounded(6).border_1().border_color(t.working).child(top)
+      .when(!folded && !!full, (e) => e.child(sans(12, t.foreground, full).w_full().max_h(126).overflow_hidden()))
+      .when(!folded, (e) => e.child(Input.new(this.leadInput).w_full().h(28).px(6).rounded(5).border_1().border_color(t.border).bg(t.background).text_size(12)));
+  }
+
   // the reply input, with a way out
   replyBox(t) {
     return h_flex().w_full().gap(4).items_center()
@@ -293,12 +314,7 @@ export default class TaskBoard extends View {
       .when(!!this.mcp?.[tk.cwd]?.problems?.length, (e) => e.child(h_flex().w_full().gap(6).items_center()
         .child(mono(10, t.blocked, "MCP down").flex_none())
         .child(sans(11, t.foreground, this.mcp[tk.cwd].problems.map((p) => `${p.name}: ${p.why}`).join(" · ")).flex_1().min_w(0).truncate())))
-      .child(h_flex().w_full().gap(8).items_center().p(6).rounded(6).border_1().border_color(t.working)
-        .child(mono(11, t.working, `Lead · ${leadState(lead)}`).flex_none())
-        .child(sans(11, t.muted, leadWhy).flex_1().min_w(0).truncate())
-        .when(!!tk.lead?.terminal, (e) => e.child(this.btn(t, "lead:peek", "Peek", () => run("terminal.peek", { terminal: tk.lead.terminal }))))
-        .child(this.btn(t, "lead:tell", "Tell", () => { this.reply = { task: tk.id, card: "lead", question: tk.lead?.gate?.kind === "question" }; this.answer.focus(); })))
-      .when(this.reply?.card === "lead", (e) => e.child(this.replyBox(t)));
+      .child(this.leadStrip(t, tk, lead, leadWhy));
     const cols = h_flex().w_full().flex_1().min_h(0).gap(8).p(10).items_start().children(COLUMNS.map(([k, label]) =>
       v_flex().id(`col:${k}`).flex_1().min_w(150).h_full().gap(6)
         .child(sans(11, k === "needs" && g[k].length ? t.accent : t.dim, `${label} ${g[k].length || ""}`).font_semibold())

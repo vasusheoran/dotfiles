@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -330,4 +330,10 @@ test("a merged PR does not finish a card whose session is still working on more"
   assert.equal(column(card({ pr: "https://x/pull/1" }), { term: live("working"), pr: "MERGED" }), "working");
   assert.equal(column(card({ pr: "https://x/pull/1" }), { term: live("done"), pr: "MERGED" }), "done");
   assert.equal(column(card({ pr: "https://x/pull/1" }), { term: null, pr: "MERGED" }), "done");
+});
+
+test("fullText keeps a message's lines and words, drops link targets and markdown marks, and caps the length", () => {
+  assert.equal(fullText("**#1414 is merged** (`11cfd8f6`).\n\n- c1 starts [the release](https://x/y) now."), "#1414 is merged (11cfd8f6).\n- c1 starts the release now.");
+  assert.equal(fullText("x".repeat(900)).length, 600);
+  assert.equal(fullText(null), "");
 });
