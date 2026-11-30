@@ -150,17 +150,58 @@ export function newlyWaiting(prev, now) {
   return Object.keys(now).filter((k) => prev[k] !== now[k]);
 }
 
-// what to lead next, from the Zaksha board's items: open epics, and Ready P0/P1 cards; none an open task already names
+// what to lead next, from the Zaksha board's items: open epics, and Ready P0/P1 cards; none an open task already names.
+// subs (epicSubs) keys each epic's sub-issues by repo#N; with it, an epic counts only when one of its cards is Ready or In progress.
 const STATUS_RANK = { "In progress": 0, Ready: 1, "Needs answer": 2 };
 const prio = (p) => (/^P\d$/.test(p ?? "") ? Number(p[1]) : 9);
-export function nextLeads(items, tasks, max = 8) {
-  const named = (c) => tasks.some((t) => t.line.includes(`${c.repository}#${c.number}`) || t.line.includes(c.url));
-  return items.filter((i) => i.content?.number && i.status in STATUS_RANK && !named(i.content)
-      && (/^Epic \d+:/.test(i.content.title) || (i.status === "Ready" && prio(i.priority) <= 1)))
-    .sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] || prio(a.priority) - prio(b.priority))
+const keyOf = (c) => `${c.repository}#${c.number}`;
+const isEpic = (i) => /^Epic \d+:/.test(i.content?.title ?? "");
+const named = (tasks, c) => tasks.some((t) => t.line.includes(keyOf(c)) || t.line.includes(c.url));
+const rank = (i) => (isEpic(i) ? 1 : prio(i.priority) === 0 ? 0 : 2);
+const COUNT_ORDER = ["Ready", "In progress", "Blocked", "Backlog", "Needs answer"];
+function tally(items, list) {
+  const status = Object.fromEntries(items.filter((i) => i.content?.number).map((i) => [keyOf(i.content), i.status]));
+  const open = list.filter((x) => !x.closed).map((x) => status[x.key] ?? "not on board");
+  const n = (s) => open.filter((x) => x === s).length;
+  const words = [...COUNT_ORDER, "not on board"].filter(n).map((s) => `${n(s)} ${s.toLowerCase()}`).join(" · ");
+  return { open, words, live: n("Ready") + n("In progress") };
+}
+export function nextLeads(items, tasks, subs = null, max = 10) {
+  return items.filter((i) => i.content?.number && i.status in STATUS_RANK && !named(tasks, i.content)
+      && (isEpic(i) ? !subs?.[keyOf(i.content)] || tally(items, subs[keyOf(i.content)]).live > 0 : i.status === "Ready" && prio(i.priority) <= 1))
+    // P0 cards, then epics (by status, then priority), then the other cards
+    .sort((a, b) => rank(a) - rank(b) || STATUS_RANK[a.status] - STATUS_RANK[b.status] || prio(a.priority) - prio(b.priority))
     .slice(0, max)
-    .map((i) => ({ number: i.content.number, title: i.content.title, status: i.status, priority: i.priority ?? "",
-      line: `${i.content.title} (${i.content.repository}#${i.content.number})` }));
+    .map((i) => {
+      const list = isEpic(i) ? subs?.[keyOf(i.content)] : null, t = list ? tally(items, list) : null;
+      const counts = t ? COUNT_ORDER.slice(0, 2).map((s) => [t.open.filter((x) => x === s).length, s]).filter(([n]) => n).map(([n, s]) => `${n} ${s.toLowerCase()}`).join(" · ") : "";
+      return { number: i.content.number, title: i.content.title, status: i.status, priority: i.priority ?? "", counts,
+        line: `${i.content.title} (${i.content.repository}#${i.content.number})` };
+    });
+}
+
+// open epics with nothing to lead (every card closed, only blocked or backlog cards left, or the epic parked), and why
+export function stuckEpics(items, tasks, subs) {
+  return items.filter((i) => isEpic(i) && i.status && i.status !== "Done" && !named(tasks, i.content) && subs?.[keyOf(i.content)])
+    .map((i) => ({ i, list: subs[keyOf(i.content)] }))
+    .filter(({ i, list }) => !(i.status in STATUS_RANK) || tally(items, list).live === 0)
+    .map(({ i, list }) => {
+      const t = tally(items, list);
+      const why = !t.open.length ? `all ${list.length} cards closed`
+        : !(i.status in STATUS_RANK) ? `epic in ${i.status}${t.words ? ` · ${t.words}` : ""}`
+        : t.open.length === 1 ? `1 card left, ${t.open[0]}` : t.words;
+      return { number: i.content.number, title: i.content.title, why, line: `${i.content.title} (${keyOf(i.content)})` };
+    });
+}
+
+// the epics GitHub search returned, each with its sub-issues keyed by repo#N
+export function epicSubs(json, repo) {
+  const out = {};
+  for (const e of json?.data?.search?.nodes ?? []) {
+    if (!/^Epic \d+:/.test(e?.title ?? "")) continue;
+    out[`${repo}#${e.number}`] = (e.subIssues?.nodes ?? []).map((x) => ({ key: `${x.repository.nameWithOwner}#${x.number}`, closed: x.state === "CLOSED" }));
+  }
+  return out;
 }
 
 // the lead strip's word for its terminal: Herdr's "done" means a finished turn, not a finished task

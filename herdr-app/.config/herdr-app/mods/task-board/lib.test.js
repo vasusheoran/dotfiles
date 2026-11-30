@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -215,7 +215,7 @@ test("newlyWaiting names the gates that opened since the last look; the first lo
 const item = (title, status, priority, number, repository = "zakshahq/kuchbhi") =>
   ({ status, priority, content: { title, number, repository, url: `https://github.com/${repository}/issues/${number}` } });
 
-test("nextLeads offers open epics and urgent Ready cards: in progress first, then by priority", () => {
+test("nextLeads offers P0 cards first, then open epics (in progress first), then urgent Ready cards", () => {
   const items = [
     item("Epic 09: Reels round 1", "Ready", "P1", 9),
     item("Epic 11: Filtering categories", "In progress", "P2", 11),
@@ -225,8 +225,8 @@ test("nextLeads offers open epics and urgent Ready cards: in progress first, the
     item("Polish footer", "Ready", "P2", 51),
     item("Epic 07: Pricing truth", "Needs answer", null, 7),
   ];
-  assert.deepEqual(nextLeads(items, []).map((x) => x.number), [11, 50, 9, 7]);
-  assert.equal(nextLeads(items, [])[0].line, "Epic 11: Filtering categories (zakshahq/kuchbhi#11)");
+  assert.deepEqual(nextLeads(items, []).map((x) => x.number), [50, 11, 9, 7]);
+  assert.equal(nextLeads(items, [])[1].line, "Epic 11: Filtering categories (zakshahq/kuchbhi#11)");
 });
 
 test("nextLeads leaves out what an open task already names", () => {
@@ -281,4 +281,47 @@ test("gateCommands finds the commands a gate asks for: code spans that read as c
   assert.deepEqual(gateCommands("OK to run `vault kv get -field=key_id secret/bastion/ios/asc`? Or `aws login` first. Not `main`."),
     ["vault kv get -field=key_id secret/bastion/ios/asc", "aws login"]);
   assert.deepEqual(gateCommands("No commands here."), []);
+});
+
+// the board's statuses for some cards, and each epic's sub-issues as GitHub returns them
+const BOARD = [
+  item("Epic 02: Security", "In progress", "P1", 162), item("Epic 10: Legacy DNS", "In progress", "P1", 562),
+  item("Epic 22: Forgot password", "In progress", "P1", 1381), item("Epic 15: One source", "Backlog", null, 458),
+  item("Rotate secrets", "Ready", "P0", 1199), item("Pilot site", "Blocked", "P1", 600), item("Harden x", "Ready", "P2", 170),
+  item("Fix y", "In progress", "P2", 171), item("Refactor z", "Ready", "P2", 459),
+];
+const sub = (number, state = "OPEN") => ({ number, state, repository: { nameWithOwner: "zakshahq/kuchbhi" } });
+const SEARCH = { data: { search: { nodes: [
+  { number: 162, title: "Epic 02: Security", subIssues: { nodes: [sub(170), sub(171), sub(1, "CLOSED")] } },
+  { number: 562, title: "Epic 10: Legacy DNS", subIssues: { nodes: [sub(600), sub(2, "CLOSED")] } },
+  { number: 1381, title: "Epic 22: Forgot password", subIssues: { nodes: [sub(3, "CLOSED"), sub(4, "CLOSED"), sub(5, "CLOSED")] } },
+  { number: 458, title: "Epic 15: One source", subIssues: { nodes: [sub(459)] } },
+  { number: 9, title: "Not an epic", subIssues: { nodes: [] } },
+] } } };
+
+test("epicSubs keys each epic's sub-issues by repo#number", () => {
+  const s = epicSubs(SEARCH, "zakshahq/kuchbhi");
+  assert.deepEqual(Object.keys(s), ["zakshahq/kuchbhi#162", "zakshahq/kuchbhi#562", "zakshahq/kuchbhi#1381", "zakshahq/kuchbhi#458"]);
+  assert.deepEqual(s["zakshahq/kuchbhi#162"], [{ key: "zakshahq/kuchbhi#170", closed: false }, { key: "zakshahq/kuchbhi#171", closed: false }, { key: "zakshahq/kuchbhi#1", closed: true }]);
+});
+
+test("with sub-issues known, an epic is offered only when a card in it is Ready or In progress, and says how many", () => {
+  const leads = nextLeads(BOARD, [], epicSubs(SEARCH, "zakshahq/kuchbhi"));
+  assert.deepEqual(leads.map((x) => x.number), [1199, 162]);
+  assert.equal(leads[1].counts, "1 ready · 1 in progress");
+});
+
+test("stuckEpics names the open epics with nothing to lead, and why", () => {
+  assert.deepEqual(stuckEpics(BOARD, [], epicSubs(SEARCH, "zakshahq/kuchbhi")).map((x) => [x.number, x.why]), [
+    [562, "1 card left, Blocked"],
+    [1381, "all 3 cards closed"],
+    [458, "epic in Backlog · 1 ready"],
+  ]);
+  assert.deepEqual(stuckEpics(BOARD, [{ line: "zakshahq/kuchbhi#562" }], epicSubs(SEARCH, "zakshahq/kuchbhi")).map((x) => x.number), [1381, 458]);
+});
+
+test("nextLeads puts epics before P1 cards, so a long list of cards cannot push an epic out", () => {
+  const items = [...Array.from({ length: 12 }, (_, k) => item(`Card ${k}`, "Ready", "P1", 100 + k)), item("Epic 02: Security", "Needs answer", "P1", 2)];
+  assert.equal(nextLeads(items, [])[0].number, 2);
+  assert.equal(nextLeads(items, []).length, 10);
 });

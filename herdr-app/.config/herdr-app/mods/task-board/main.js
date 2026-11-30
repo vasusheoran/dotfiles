@@ -6,13 +6,14 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, notify, theme, home } from "herdr";
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands } from "./lib.js";
+import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000, MCP_MS = 120_000;
 const sans = (size, color, text) => div().font_family(SANS).text_size(size).text_color(color).child(text);
 const mono = (size, color, text) => div().font_family(MONO).text_size(size).text_color(color).child(text);
 const FROM_KEY = "task-board.from";
+const EPICS_QUERY = 'query { search(query: "repo:zakshahq/kuchbhi is:issue is:open in:title Epic", type: ISSUE, first: 100) { nodes { ... on Issue { number title subIssues(first: 100) { nodes { number state repository { nameWithOwner } } } } } } }';
 const task = (args) => { const [cmd, argv] = cliArgv(args); return exec(cmd, argv); };
 
 export default class TaskBoard extends View {
@@ -188,9 +189,16 @@ export default class TaskBoard extends View {
   // Next lead: read the Zaksha board, offer what to lead next; a pick fills the new-task box to edit and start
   findNext(cx) {
     this.next = { state: "loading", items: [] }; cx.notify();
-    exec("gh", ["project", "item-list", "1", "--owner", "zakshahq", "-L", "1000", "--format", "json"], { timeout: 60000 }).then((r) => {
-      try { this.next = { state: "ready", items: nextLeads(JSON.parse(r.stdout).items, this.tasks) }; }
-      catch { this.next = { state: "error", items: [], why: String(r?.stderr ?? "").trim().split("\n").pop() || "gh project item-list failed" }; }
+    // the board's items, and each open epic's sub-issues so an epic with nothing left to do is not offered
+    Promise.all([
+      exec("gh", ["project", "item-list", "1", "--owner", "zakshahq", "-L", "1000", "--format", "json"], { timeout: 60000 }),
+      exec("gh", ["api", "graphql", "-f", `query=${EPICS_QUERY}`], { timeout: 60000 }).catch(() => null),
+    ]).then(([r, e]) => {
+      try {
+        const items = JSON.parse(r.stdout).items;
+        let subs = null; try { subs = epicSubs(JSON.parse(e.stdout), "zakshahq/kuchbhi"); } catch {}
+        this.next = { state: "ready", items: nextLeads(items, this.tasks, subs), stuck: subs ? stuckEpics(items, this.tasks, subs) : [], open: false };
+      } catch { this.next = { state: "error", items: [], stuck: [], why: String(r?.stderr ?? "").trim().split("\n").pop() || "gh project item-list failed" }; }
       cx.notify();
     });
   }
@@ -204,7 +212,14 @@ export default class TaskBoard extends View {
         .hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => { this.newTask.set_value(x.line); this.newTask.focus(); this.next = null; cx.notify(); })
         .child(sans(12, t.foreground, x.title).w_full().max_h(34).overflow_hidden())
-        .child(mono(10, t.dim, `${x.status}${x.priority ? ` · ${x.priority}` : ""} · #${x.number}`))));
+        .child(mono(10, t.dim, [x.counts || x.status, x.priority, `#${x.number}`].filter(Boolean).join(" · ")))))
+      .when(n.stuck?.length > 0, (e) => e.child(div().id("stuck:fold").text_size(11).text_color(t.accent).cursor_pointer().pt(4)
+        .on_click((_e, cx) => { cx.stop_propagation(); n.open = !n.open; cx.notify(); }).child(`${n.open ? "▾" : "▸"} Nothing to lead (${n.stuck.length})`)))
+      .when(!!n.open, (e) => e.children(n.stuck.map((x, i) => v_flex().id(`stuck:${i}`).w_full().p(6).gap(2).rounded(5).border_1().border_color(t.border).bg(t.raised)
+          .child(sans(12, t.muted, x.title).w_full().max_h(34).overflow_hidden()).child(mono(10, t.blocked, `${x.why} · #${x.number}`))))
+        .child(div().id("stuck:groom").p(6).rounded(5).border_1().border_color(t.accent).text_size(12).text_color(t.accent).cursor_pointer()
+          .on_click((_e, cx) => { this.newTask.set_value("groom the board"); this.newTask.focus(); this.next = null; cx.notify(); })
+          .child("↳ groom the board")));
   }
 
   // the reply input, with a way out
