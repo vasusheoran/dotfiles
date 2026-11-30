@@ -25,13 +25,14 @@ export function taskBadge(cols) {
   return cols.some((c) => c === "queued" || c === "review") ? "working" : "done";
 }
 
-// columns(task, {terms, prs}): cards grouped by column; parked and stalled sit in Done and Needs you with a tag.
+// columns(task, {terms, prs}): cards grouped by column; parked sits in Done and stalled in Working, each with a tag.
+// A stalled card waits on its lead (the board wakes the lead), not on the owner, so it never sits in Needs you.
 // The lead's own gate (finish line, done, question) shows as a Needs-you card with id "lead".
 export function columns(task, { terms = {}, prs = {} } = {}) {
   const g = Object.fromEntries(COLUMNS.map(([k]) => [k, []]));
   for (const c of task.cards ?? []) {
     const col = column(c, { term: c.terminal ? terms[c.terminal] ?? null : null, pr: c.pr ? prs[c.pr] : undefined });
-    const into = col === "stalled" ? "needs" : col === "parked" ? "done" : col;
+    const into = col === "stalled" ? "working" : col === "parked" ? "done" : col;
     g[into].push({ ...c, col });
   }
   if (task.lead?.gate) g.needs.unshift({ id: "lead", title: "Lead", gate: task.lead.gate, terminal: task.lead.terminal, col: "needs" });
@@ -70,7 +71,7 @@ export function wakes(prev, now) {
 
 export function cliArgv(args) { return ["work", ["task", ...args]]; }
 
-export const COL_TEXT = { needs: "needs you", stalled: "stalled", parked: "parked", working: "working", review: "in review", queued: "queued", done: "done" };
+export const COL_TEXT = { needs: "needs you", stalled: "idle, the lead is told", parked: "parked", working: "working", review: "in review", queued: "queued", done: "done" };
 
 // the board's one line reaches the lead only between turns: typed into a prompt it could pick that prompt's answer.
 // A lead whose terminal is gone takes it too: `task send` resumes the session.

@@ -404,7 +404,7 @@ export default class TaskBoard extends View {
     if (c.session && !g) acts.push(this.btn(t, `${key}:tell`, "Tell", () => { this.reply = { task: tk.id, card: c.id, question: false }; this.answer.focus(); }));
     const box = g ? this.inputs?.[key] : null;
     const picked = this.selKey === key;
-    return v_flex().id(key).w_full().flex_none().p(8).gap(4).rounded(7).border_1().border_color(picked ? t.foreground : c.col === "needs" || c.col === "stalled" ? t.accent : t.border).bg(picked ? t.selected : t.raised)
+    return v_flex().id(key).w_full().flex_none().p(8).gap(4).rounded(7).border_1().border_color(picked ? t.foreground : c.col === "needs" ? t.accent : t.border).bg(picked ? t.selected : t.raised)
       .child(sans(12, t.foreground, c.title).font_semibold().w_full().max_h(34).overflow_hidden())
       .child(h_flex().w_full().gap(6).child(mono(10, t.dim, tag).flex_1().min_w(0).truncate()).when(c.col === "working", (e) => e.child(mono(10, t.dim, ago(c.created, Date.now())).flex_none())))
       .when(!!g && !!lastAnswer(c), (e) => e.child(sans(11, t.dim, lastAnswer(c)).w_full().truncate()))
