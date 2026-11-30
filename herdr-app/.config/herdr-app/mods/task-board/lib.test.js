@@ -234,3 +234,8 @@ test("nextLeads leaves out what an open task already names", () => {
   assert.deepEqual(nextLeads(items, [{ line: "lead zakshahq/kuchbhi#11 to done" }]).map((x) => x.number), [9]);
   assert.deepEqual(nextLeads(items, [{ line: "reels https://github.com/zakshahq/kuchbhi/issues/9" }]).map((x) => x.number), [11]);
 });
+
+test("lastActivity names an MCP tool by its own short name, and reads a url when nothing else says what for", () => {
+  assert.equal(lastActivity(entry([{ type: "tool_use", name: "mcp__claude-in-chrome__browser_batch", input: { actions: [] } }])), "browser_batch");
+  assert.equal(lastActivity(entry([{ type: "tool_use", name: "mcp__claude-in-chrome__navigate", input: { url: "https://instagram.com/zakshahq" } }])), "navigate: https://instagram.com/zakshahq");
+});

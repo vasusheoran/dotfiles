@@ -113,7 +113,8 @@ export default class TaskBoard extends View {
     const terms = this.terms(), now = Date.now(), items = this.tasks.flatMap((t) => [{ key: `${t.id}/lead`, cwd: t.cwd, ...t.lead }, ...t.cards.map((c) => ({ key: `${t.id}/${c.id}`, cwd: t.cwd, ...c }))]);
     const due = items.filter((x) => x.session && now - (this.why[x.key]?.at ?? 0) >= (terms[x.terminal]?.status === "working" ? POLL_MS - 500 : WHY_MS));
     await Promise.all(due.map(async (x) => {
-      const log = await exec("tail", ["-c", "200000", logPath(home(), x.cwd, x.session)]).catch(() => null);
+      // only the last few assistant lines: one tool result (a screenshot) can be bigger than any fixed tail
+      const log = await exec("sh", ["-c", 'tail -c 8000000 "$1" | grep -F \'"type":"assistant"\' | tail -n 5', "sh", logPath(home(), x.cwd, x.session)]).catch(() => null);
       let text = log?.code === 0 ? lastActivity(log.stdout) : null, screen = "";
       if (!text && x.terminal) { const s = await exec("hc", ["read", x.terminal, "--lines", "15"]).catch(() => null); screen = s?.code === 0 ? String(s.stdout) : ""; }
       this.why[x.key] = { text: whyText(text, screen), at: now };

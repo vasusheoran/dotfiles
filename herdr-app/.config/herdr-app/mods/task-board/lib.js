@@ -99,7 +99,10 @@ export function lastActivity(text) {
     const words = parts.filter((p) => p?.type === "text" && p.text?.trim()).map((p) => p.text).join(" ");
     if (words) return words;
     const tool = parts.filter((p) => p?.type === "tool_use").pop();
-    if (tool) { const a = tool.input ?? {}; return `${tool.name}: ${a.description ?? a.command ?? a.file_path ?? a.pattern ?? a.prompt ?? ""}`.trim(); }
+    if (tool) {
+      const a = tool.input ?? {}, name = String(tool.name).split("__").pop(), what = a.description ?? a.command ?? a.file_path ?? a.pattern ?? a.prompt ?? a.url ?? "";
+      return what ? `${name}: ${what}` : name;
+    }
   }
   return null;
 }
