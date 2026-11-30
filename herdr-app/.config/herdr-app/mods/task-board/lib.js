@@ -109,3 +109,9 @@ export function leadsToKeep(tasks, terms, panes, asked) {
   return tasks.map((t) => ({ task: t.id, terminal: t.lead?.terminal })).filter(({ terminal }) =>
     terminal && terms[terminal]?.state === "live" && !panes.some((p) => p.terminal === terminal) && !asked.has(terminal));
 }
+
+export function ago(iso, now) {
+  if (!iso) return "";
+  const m = Math.floor((now - Date.parse(iso)) / 60000);
+  return m < 1 ? "<1m" : m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`;
+}

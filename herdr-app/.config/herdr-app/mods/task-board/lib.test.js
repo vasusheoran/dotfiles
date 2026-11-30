@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -170,4 +170,13 @@ test("a live lead with no pane gets a tab, once", () => {
   const terms = { t1: { state: "live" }, t2: { state: "live" }, t3: { state: "exited" }, t4: { state: "live" } };
   const panes = [{ terminal: "t2", tab: "x" }];
   assert.deepEqual(leadsToKeep(tasks, terms, panes, new Set(["t4"])), [{ task: "a", terminal: "t1" }]);
+});
+
+test("ago says how long a card has been going, in the largest whole unit", () => {
+  const now = Date.parse("2026-11-30T15:00:00Z");
+  assert.equal(ago("2026-11-30T14:59:30Z", now), "<1m");
+  assert.equal(ago("2026-11-30T14:48:00Z", now), "12m");
+  assert.equal(ago("2026-11-30T12:30:00Z", now), "2h");
+  assert.equal(ago("2026-11-28T15:00:00Z", now), "2d");
+  assert.equal(ago(null, now), "");
 });

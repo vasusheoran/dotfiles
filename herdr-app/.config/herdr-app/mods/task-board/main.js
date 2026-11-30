@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, theme, home } from "herdr";
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep } from "./lib.js";
+import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000;
@@ -120,6 +120,17 @@ export default class TaskBoard extends View {
     task(args).then((r) => { this.flash = r?.code === 0 ? ok : `failed: ${String(r?.stderr ?? "").trim().split("\n").pop()}`; this.poll(cx); });
   }
 
+  // the bigger goal every card works toward: agreed, waiting for your OK, or not proposed yet
+  finishLine(t, tk) {
+    const proposed = tk.lead?.gate?.kind === "finish" ? tk.lead.gate.text : null, text = tk.finish || proposed, open = !!this.expanded?.[`${tk.id}/finish`];
+    const label = tk.finish ? "Goal · agreed" : proposed ? "Goal · proposed, needs your OK" : "Goal · the lead proposes one";
+    return v_flex().w_full().gap(2)
+      .child(h_flex().w_full().gap(8).child(mono(10, tk.finish ? t.working : t.accent, label).flex_none())
+        .when((text ?? "").length > 160, (e) => e.child(div().id("finish:more").text_size(11).text_color(t.accent).cursor_pointer()
+          .on_click((_e, cx) => { cx.stop_propagation(); (this.expanded ??= {})[`${tk.id}/finish`] = !open; cx.notify(); }).child(open ? "Less" : "More"))))
+      .when(!!text, (e) => e.child(sans(12, t.foreground, text).w_full().when(!open, (x) => x.max_h(36).overflow_hidden())));
+  }
+
   // the reply input, with a way out
   replyBox(t) {
     return h_flex().w_full().gap(4).items_center()
@@ -140,15 +151,16 @@ export default class TaskBoard extends View {
     const acts = [];
     if (c.terminal) acts.push(this.btn(t, `${key}:peek`, "Peek", () => run("terminal.peek", { terminal: c.terminal })));
     if (c.col === "queued") acts.push(this.btn(t, `${key}:start`, "Start now", (cx) => this.act(["card", "start", tk.id, c.id], `started ${c.id}`, cx)));
-    if (g && !q) { acts.push(this.btn(t, `${key}:ok`, "Approve", (cx) => this.act(["approve", tk.id, c.id, "--at", g.at], `approved ${c.id}`, cx), true));
+    if (g && !q) { acts.push(this.btn(t, `${key}:ok`, "Approve", (cx) => this.act(["approve", tk.id, c.id, "--at", g.at], g.kind === "finish" ? "finish line agreed" : `approved ${c.id}`, cx), true));
       acts.push(this.btn(t, `${key}:no`, "Decline", (cx) => this.act(["decline", tk.id, c.id, "--at", g.at], `declined ${c.id}`, cx))); }
     if (c.session || g) acts.push(this.btn(t, `${key}:tell`, q ? "Answer" : g ? "Ask" : "Tell", () => { this.reply = { task: tk.id, card: c.id, question: q }; this.answer.focus(); }, q));
     return v_flex().id(key).w_full().flex_none().p(8).gap(4).rounded(7).border_1().border_color(c.col === "needs" || c.col === "stalled" ? t.accent : t.border).bg(t.raised)
-      .child(h_flex().w_full().gap(6).child(sans(12, t.foreground, c.title).font_semibold().flex_1().min_w(0).truncate()).when(!!tag, (e) => e.child(mono(10, t.dim, tag).flex_none())))
+      .child(sans(12, t.foreground, c.title).font_semibold().w_full().max_h(34).overflow_hidden())
+      .child(h_flex().w_full().gap(6).child(mono(10, t.dim, tag).flex_1().min_w(0).truncate()).when(c.col === "working", (e) => e.child(mono(10, t.dim, ago(c.created, Date.now())).flex_none())))
       .when(!!g, (e) => e.child(sans(12, t.foreground, `${g.kind}: ${g.text}`).w_full().when(!open, (x) => x.max_h(60).overflow_hidden())))
       .when(long, (e) => e.child(div().id(`${key}:more`).text_size(11).text_color(t.accent).cursor_pointer()
         .on_click((_e, cx) => { cx.stop_propagation(); (this.expanded ??= {})[key] = !open; cx.notify(); }).child(open ? "Less" : "More")))
-      .when(!g && !!why, (e) => e.child(sans(11, c.col === "working" ? t.working : t.muted, why).w_full().max_h(32).overflow_hidden()))
+      .when(!g && !!why, (e) => e.child(h_flex().w_full().gap(4).child(sans(11, c.col === "working" ? t.working : t.dim, c.col === "working" ? "Now" : "Last").flex_none()).child(sans(11, t.muted, why).flex_1().min_w(0).truncate())))
       .when(replying, (e) => e.child(this.replyBox(t)))
       .when(acts.length > 0, (e) => e.child(h_flex().w_full().flex_wrap().gap(4).children(acts)));
   }
@@ -171,7 +183,7 @@ export default class TaskBoard extends View {
     const header = v_flex().w_full().flex_none().px(14).py(10).gap(6).border_b(1).border_color(t.border)
       .child(h_flex().w_full().gap(8).items_center().child(sans(15, t.foreground, tk.line).font_semibold().flex_1().min_w(0).truncate())
         .child(this.btn(t, "stop", "Stop task", (cx) => this.act(["stop", tk.id], `stopped ${tk.id}`, cx))))
-      .child(sans(12, t.muted, tk.finish ? `Finish: ${tk.finish}` : "Finish line: the lead proposes one"))
+      .child(this.finishLine(t, tk))
       .child(h_flex().w_full().gap(8).items_center().p(6).rounded(6).border_1().border_color(t.working)
         .child(mono(11, t.working, `Lead · ${lead?.state === "live" ? lead.status ?? "no status: a prompt may be waiting, Peek" : "gone"}`).flex_none())
         .child(sans(11, t.muted, leadWhy).flex_1().min_w(0).truncate())
