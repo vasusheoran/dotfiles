@@ -46,11 +46,12 @@ export default class TaskBoard extends View {
     this.poll(cx);
     cx.timer.every(POLL_MS, (c) => this.poll(c));
     // `task-board.help` (a command, so keys.json or `herdr-app do` can open it too) shows the key popup
-    cx.spawn(async () => { for (;;) { if (await nextCommand() === "help") this.openHelp(); } });
+    // touching c ends this loop once a reload replaces this build; "focus" comes when you move onto the board or a popup over it closes
+    cx.spawn(async (c) => { for (;;) { const cmd = await nextCommand(); c.notify(); if (cmd === "focus") this.h.focus(); else if (cmd === "help" && this.shown()) this.openHelp(); } });
     // the toggle key asks the board for the keyboard through a shared value; focus() is not allowed while rendering
     cx.timer.every(150, () => {
       const ask = shared(FOCUS_KEY);
-      if (ask && ask !== this.focusSeen && Date.now() - ask < 3000) { this.focusSeen = ask; this.h.focus(); } // a fresh ask only
+      if (ask && ask !== this.focusSeen && Date.now() - ask < 3000 && this.shown()) { this.focusSeen = ask; this.h.focus(); } // a fresh ask, on the copy you see
     });
   }
 
@@ -269,6 +270,9 @@ export default class TaskBoard extends View {
           .on_click((_e, cx) => { this.newTask.set_value("groom the board"); this.newTask.focus(); this.next = null; cx.notify(); })
           .child("↳ groom the board")));
   }
+
+  // whether this copy is the board in the tab you are looking at
+  shown() { const f = focused(); return !!f && panes().some((p) => p.mod === "task-board" && p.tab === f.tab); }
 
   openHelp() { openOverlay({ mod: "task-board", kind: "dialog", width: 640, height: 500, props: { help: true } }); }
 
