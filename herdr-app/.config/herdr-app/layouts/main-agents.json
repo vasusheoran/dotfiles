@@ -100,20 +100,6 @@
               "content": {
                 "mod": "tabs-agents"
               }
-            },
-            {
-              "id": "inbox",
-              "type": "block",
-              "size": {
-                "px": 150
-              },
-              "window_drag": true,
-              "content": {
-                "mod": "agents-view",
-                "props": {
-                  "badge": true
-                }
-              }
             }
           ]
         },
@@ -186,13 +172,6 @@
                       "type": "block",
                       "content": {
                         "mod": "token-cost"
-                      }
-                    },
-                    {
-                      "id": "agents-view",
-                      "type": "block",
-                      "content": {
-                        "mod": "agents-view"
                       }
                     }
                   ]

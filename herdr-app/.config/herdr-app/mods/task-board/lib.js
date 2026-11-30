@@ -1,0 +1,76 @@
+// The task board's pure logic (kuchbhi#1410), tested with node --test. main.js only reads, polls and draws.
+// A card's column is worked out from facts (its task file entry, its terminal's status, its PR), never reported by an agent.
+
+const URGENCY = ["needs", "stalled", "working", "review", "queued", "done", "parked"];
+export const COLUMNS = [["queued", "Queued"], ["working", "Working"], ["needs", "Needs you"], ["review", "In review"], ["done", "Done"]];
+
+// column(card, {term, pr}): term = the card's terminal from terminals() (null when gone), pr = "OPEN" | "MERGED" | "CLOSED" | undefined
+export function column(c, { term, pr } = {}) {
+  if (c.gate) return "needs";
+  if (c.state === "done") return "done";
+  if (c.state === "parked") return "parked";
+  if (pr === "MERGED") return "done";
+  if (c.state === "queued" || (!c.terminal && !c.session)) return "queued";
+  const alive = term && term.state === "live";
+  if (alive && term.status === "blocked") return "needs";
+  if (alive && term.status === "working") return "working";
+  if (c.pr && pr === "OPEN") return "review";
+  return "stalled";
+}
+
+export function taskBadge(cols) {
+  if (!cols.length) return "empty";
+  for (const u of ["needs", "stalled", "working"]) if (cols.includes(u)) return u;
+  return cols.some((c) => c === "queued" || c === "review") ? "working" : "done";
+}
+
+// columns(task, {terms, prs}): cards grouped by column; parked and stalled sit in Done and Needs you with a tag.
+// The lead's own gate (finish line, done, question) shows as a Needs-you card with id "lead".
+export function columns(task, { terms = {}, prs = {} } = {}) {
+  const g = Object.fromEntries(COLUMNS.map(([k]) => [k, []]));
+  for (const c of task.cards ?? []) {
+    const col = column(c, { term: c.terminal ? terms[c.terminal] ?? null : null, pr: c.pr ? prs[c.pr] : undefined });
+    const into = col === "stalled" ? "needs" : col === "parked" ? "done" : col;
+    g[into].push({ ...c, col });
+  }
+  if (task.lead?.gate) g.needs.unshift({ id: "lead", title: "Lead", gate: task.lead.gate, terminal: task.lead.terminal, col: "needs" });
+  g.needs.sort((a, b) => URGENCY.indexOf(a.col) - URGENCY.indexOf(b.col));
+  return g;
+}
+
+// the last assistant text block in a Claude Code JSONL tail; a cut first line and tool calls are skipped
+export function lastAssistantText(text) {
+  const lines = String(text ?? "").split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    let o; try { o = JSON.parse(lines[i]); } catch { continue; }
+    if (o?.type !== "assistant") continue;
+    const parts = (o.message?.content ?? []).filter((p) => p?.type === "text" && p.text?.trim());
+    if (parts.length) return parts.map((p) => p.text).join(" ");
+  }
+  return null;
+}
+
+// one line of at most 140 characters: the log's text, else the last non-blank screen line
+export function whyText(logText, screen) {
+  const src = logText ?? String(screen ?? "").split("\n").map((l) => l.trim()).filter((l) => l && l !== "❯").pop() ?? "";
+  return src.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\s+/g, " ").trim().slice(0, 140);
+}
+
+// Claude Code keeps a session's log in ~/.claude/projects/<cwd with every / and . turned into ->/<session>.jsonl
+export function logPath(home, cwd, session) {
+  return `${home}/.claude/projects/${String(cwd).replace(/[/.]/g, "-")}/${session}.jsonl`;
+}
+
+// cards that moved into done or stalled since the last look; the first look (prev null) and new cards wake nobody
+export function wakes(prev, now) {
+  if (!prev) return [];
+  return Object.entries(now).filter(([id, col]) => id in prev && prev[id] !== col && (col === "done" || col === "stalled")).map(([id, col]) => ({ id, col }));
+}
+
+export function cliArgv(args) { return ["work", ["task", ...args]]; }
+
+export const COL_TEXT = { needs: "needs you", stalled: "stalled", parked: "parked", working: "working", review: "in review", queued: "queued", done: "done" };
+
+// the board's one line reaches the lead only between turns: typed into a prompt it could pick that prompt's answer.
+// A lead whose terminal is gone takes it too: `task send` resumes the session.
+export function leadCanTake(term) { return !term || term.state !== "live" || term.status === "idle" || term.status === "done"; }
