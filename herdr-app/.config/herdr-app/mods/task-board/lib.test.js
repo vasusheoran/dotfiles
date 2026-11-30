@@ -64,6 +64,13 @@ test("columns groups cards and a lead gate becomes a needs-you card", () => {
   assert.equal(g.needs[0].gate.kind, "finish");
 });
 
+test("a quiet card waits on its lead, not the owner: it sits in Working as stalled, never in Needs you (kuchbhi#1425)", () => {
+  const task = { id: "t", lead: { terminal: "t-1" }, cards: [card({ id: "c4" }), card({ id: "c5", gate: { kind: "question", text: "?" } })] };
+  const g = columns(task, { terms: { "t-9": live("done") }, prs: {} });
+  assert.deepEqual(g.needs.map((c) => c.id), ["c5"]);
+  assert.deepEqual(g.working.map((c) => [c.id, c.col]), [["c4", "stalled"]]);
+});
+
 test("lastAssistantText reads the last assistant text from a Claude log, skipping tool calls and a cut first line", () => {
   const log = [
     '{"type":"assistant","message":{"content":[{"type":"te',
