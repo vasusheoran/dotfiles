@@ -73,8 +73,10 @@ async function load() {
     if (r.status === 401) { S.signedIn = false; return render(); }
     if (!r.ok) throw new Error(String(r.status));
     S.data = await r.json(); S.at = Date.now(); S.signedIn = true;
-    // a landing ends in the background; say how it went once
-    const last = S.data.land?.last; if (last && last.at !== S.landSeen) { if (S.landSeen !== undefined) toast(last.msg, !last.ok); S.landSeen = last.at; }
+    // a landing ends in the background; say how it went once (the first load only notes what already happened)
+    const last = S.data.land?.last ?? null;
+    if (S.landSeen === undefined) S.landSeen = last?.at ?? null;
+    else if (last && last.at !== S.landSeen) { toast(last.msg, !last.ok); S.landSeen = last.at; }
     // card ids repeat across tasks, so a closed task never hands its open card to another task
     if (!S.data.tasks.some((t) => t.id === S.task)) { S.task = (S.data.tasks.find((t) => t.needs.length) ?? S.data.tasks[0])?.id ?? null; if (S.card) { S.card = null; S.view = "board"; } }
   } catch { /* no connection: keep the last data; the stamp turns amber */ }

@@ -127,7 +127,7 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
       // land.running and land.last report it. One landing at a time; Decline only holds an ask still waiting for the owner.
       if (req.method === "POST" && url.pathname === "/api/land") {
         const b = await body(req);
-        if (!b || typeof b.id !== "string") return send(res, 400, { error: "the phone cannot do that" });
+        if (!b || typeof b.id !== "string" || !b.id) return send(res, 400, { error: "the phone cannot do that" });
         if (landing) return send(res, 409, { error: "a landing is already running" });
         landing = b.id; landCache = null;
         let bg = false;
