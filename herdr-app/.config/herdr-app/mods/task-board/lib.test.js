@@ -104,3 +104,16 @@ test("cliArgv runs the task script through `work`", () => {
 test("whyText shows a markdown link as its text", () => {
   assert.equal(whyText("Wrote [poem.txt](vscode://file//x/poem.txt) and set it done.", ""), "Wrote poem.txt and set it done.");
 });
+
+test("a card the lead set back to queued is queued, even with an old session", () => {
+  assert.equal(column(card({ state: "queued" }), { term: null }), "queued");
+});
+
+test("the lead is woken only when it is idle or done, never on a prompt or mid-turn", async () => {
+  const { leadCanTake } = await import("./lib.js");
+  assert.equal(leadCanTake("idle"), true);
+  assert.equal(leadCanTake("done"), true);
+  assert.equal(leadCanTake("blocked"), false);
+  assert.equal(leadCanTake("working"), false);
+  assert.equal(leadCanTake(undefined), false);
+});

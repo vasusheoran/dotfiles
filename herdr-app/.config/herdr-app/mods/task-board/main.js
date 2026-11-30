@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, theme, home } from "herdr";
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastAssistantText, whyText, logPath, wakes, cliArgv } from "./lib.js";
+import { COLUMNS, COL_TEXT, columns, taskBadge, lastAssistantText, whyText, logPath, wakes, cliArgv, leadCanTake } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000;
@@ -68,10 +68,10 @@ export default class TaskBoard extends View {
       for (const w of wakes(this.prev[t.id] ?? null, now)) (this.pending[t.id] ??= {})[w.id] = w.col;
       this.prev[t.id] = now;
       const p = this.pending[t.id], lead = terms[t.lead?.terminal];
-      if (!p || !Object.keys(p).length || lead?.status === "working") continue;
+      if (!p || !Object.keys(p).length || !leadCanTake(lead?.status)) continue;
       const text = "Board: " + Object.entries(p).map(([id, col]) => `${id} (${t.cards.find((c) => c.id === id)?.title ?? id}) is ${col}`).join("; ") + ".";
       this.pending[t.id] = {};
-      task(["send", t.id, "lead", text]);
+      task(["send", t.id, "lead", text]).then((r) => { if (r?.code !== 0) this.pending[t.id] = { ...p, ...this.pending[t.id] }; }); // kept for the next poll
     }
   }
 
@@ -108,8 +108,8 @@ export default class TaskBoard extends View {
     const acts = [];
     if (c.terminal) acts.push(this.btn(t, `${key}:peek`, "Peek", () => run("terminal.peek", { terminal: c.terminal })));
     if (c.col === "queued") acts.push(this.btn(t, `${key}:start`, "Start now", (cx) => this.act(["card", "start", tk.id, c.id], `started ${c.id}`, cx)));
-    if (g && !q) { acts.push(this.btn(t, `${key}:ok`, "Approve", (cx) => this.act(["approve", tk.id, c.id], `approved ${c.id}`, cx), true));
-      acts.push(this.btn(t, `${key}:no`, "Decline", (cx) => this.act(["decline", tk.id, c.id], `declined ${c.id}`, cx))); }
+    if (g && !q) { acts.push(this.btn(t, `${key}:ok`, "Approve", (cx) => this.act(["approve", tk.id, c.id, "--at", g.at], `approved ${c.id}`, cx), true));
+      acts.push(this.btn(t, `${key}:no`, "Decline", (cx) => this.act(["decline", tk.id, c.id, "--at", g.at], `declined ${c.id}`, cx))); }
     if (c.session || q) acts.push(this.btn(t, `${key}:tell`, q ? "Answer" : "Tell", () => { this.reply = { task: tk.id, card: c.id, question: q }; this.answer.focus(); }, q));
     return v_flex().id(key).w_full().flex_none().p(8).gap(4).rounded(7).border_1().border_color(c.col === "needs" || c.col === "stalled" ? t.accent : t.border).bg(t.raised)
       .child(h_flex().w_full().gap(6).child(sans(12, t.foreground, c.title).font_semibold().flex_1().min_w(0).truncate()).when(!!tag, (e) => e.child(mono(10, t.dim, tag).flex_none())))

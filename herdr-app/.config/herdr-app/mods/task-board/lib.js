@@ -10,7 +10,7 @@ export function column(c, { term, pr } = {}) {
   if (c.state === "done") return "done";
   if (c.state === "parked") return "parked";
   if (pr === "MERGED") return "done";
-  if (!c.terminal && !c.session) return "queued";
+  if (c.state === "queued" || (!c.terminal && !c.session)) return "queued";
   const alive = term && term.state === "live";
   if (alive && term.status === "blocked") return "needs";
   if (alive && term.status === "working") return "working";
@@ -70,3 +70,6 @@ export function wakes(prev, now) {
 export function cliArgv(args) { return ["work", ["task", ...args]]; }
 
 export const COL_TEXT = { needs: "needs you", stalled: "stalled", parked: "parked", working: "working", review: "in review", queued: "queued", done: "done" };
+
+// the board's one line reaches the lead only between turns: typed into a prompt it could pick that prompt's answer
+export function leadCanTake(status) { return status === "idle" || status === "done"; }
