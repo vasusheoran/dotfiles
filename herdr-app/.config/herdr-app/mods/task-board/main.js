@@ -5,7 +5,10 @@
 // Opened as a tab: keys.json binds tab.new {mod: "task-board"}. The zaksha-board mod is separate and untouched.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { exec, run, terminals, spaces, theme, home } from "herdr";
+import { exec, run, terminals, spaces, theme, home, props, closeOverlay } from "herdr";
+
+// Peek opens over the tab, so the board overlay steps aside first.
+const peek = (terminal) => { if (props()?.overlay) closeOverlay(props().overlay); run("terminal.peek", { terminal }); };
 import { COLUMNS, COL_TEXT, columns, taskBadge, lastAssistantText, whyText, logPath, wakes, cliArgv, leadCanTake } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
@@ -106,7 +109,7 @@ export default class TaskBoard extends View {
     const tag = c.col === "stalled" || c.col === "parked" ? COL_TEXT[c.col] : c.issue ?? (c.reason ? "new" : "");
     const replying = this.reply?.task === tk.id && this.reply?.card === c.id;
     const acts = [];
-    if (c.terminal) acts.push(this.btn(t, `${key}:peek`, "Peek", () => run("terminal.peek", { terminal: c.terminal })));
+    if (c.terminal) acts.push(this.btn(t, `${key}:peek`, "Peek", () => peek(c.terminal)));
     if (c.col === "queued") acts.push(this.btn(t, `${key}:start`, "Start now", (cx) => this.act(["card", "start", tk.id, c.id], `started ${c.id}`, cx)));
     if (g && !q) { acts.push(this.btn(t, `${key}:ok`, "Approve", (cx) => this.act(["approve", tk.id, c.id, "--at", g.at], `approved ${c.id}`, cx), true));
       acts.push(this.btn(t, `${key}:no`, "Decline", (cx) => this.act(["decline", tk.id, c.id, "--at", g.at], `declined ${c.id}`, cx))); }
@@ -140,7 +143,7 @@ export default class TaskBoard extends View {
       .child(h_flex().w_full().gap(8).items_center().p(6).rounded(6).border_1().border_color(t.working)
         .child(mono(11, t.working, `Lead · ${lead?.state === "live" ? lead.status ?? "no status: a prompt may be waiting, Peek" : "gone"}`).flex_none())
         .child(sans(11, t.muted, leadWhy).flex_1().min_w(0).truncate())
-        .when(!!tk.lead?.terminal, (e) => e.child(this.btn(t, "lead:peek", "Peek", () => run("terminal.peek", { terminal: tk.lead.terminal }))))
+        .when(!!tk.lead?.terminal, (e) => e.child(this.btn(t, "lead:peek", "Peek", () => peek(tk.lead.terminal))))
         .child(this.btn(t, "lead:tell", "Tell", () => { this.reply = { task: tk.id, card: "lead", question: tk.lead?.gate?.kind === "question" }; this.answer.focus(); })))
       .when(this.reply?.card === "lead", (e) => e.child(Input.new(this.answer).w_full().h(28).px(6).rounded(5).border_1().border_color(t.accent).bg(t.background).text_size(12)));
     const cols = h_flex().w_full().flex_1().min_h(0).gap(8).p(10).items_start().children(COLUMNS.map(([k, label]) =>

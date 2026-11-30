@@ -98,7 +98,7 @@
               "type": "block",
               "window_drag": true,
               "content": {
-                "mod": "tabs-agents"
+                "mod": "tabs"
               }
             }
           ]

@@ -1,1 +1,1 @@
-{ "place": "none", "title": "Task board", "focusable": true }
+{ "place": "none", "title": "Task board", "focusable": true, "overlay": { "kind": "dialog", "width": 0.92, "height": 0.9 } }
