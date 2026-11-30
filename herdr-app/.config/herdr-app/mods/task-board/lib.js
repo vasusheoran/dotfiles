@@ -196,6 +196,9 @@ export function stuckEpics(items, tasks, subs) {
 }
 
 // the epics GitHub search returned, each with its sub-issues keyed by repo#N
+// open epics and their sub-issues; epicSubs reads the answer
+export const EPICS_QUERY = 'query { search(query: "repo:zakshahq/kuchbhi is:issue is:open in:title Epic", type: ISSUE, first: 100) { nodes { ... on Issue { number title subIssues(first: 100) { nodes { number state repository { nameWithOwner } } } } } } }';
+
 export function epicSubs(json, repo) {
   const out = {};
   for (const e of json?.data?.search?.nodes ?? []) {
