@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -393,4 +393,28 @@ test("keyMark splits a button label around the letter its key types, or adds the
 test("fullText turns a markdown table into one line per row, cells joined by ·, with no divider row", () => {
   assert.equal(fullText("Finish line:\n\n| Part | State |\n|---|---|\n| 1. Linux release | In progress |\n| 2. iOS | Done |"),
     "Finish line:\nPart · State\n1. Linux release · In progress\n2. iOS · Done");
+});
+
+test("closedTasks lists archived tasks newest first, by their last decision", () => {
+  const a = { id: "a", line: "A", state: "closed", lead: { decisions: [{ at: "2026-11-30T10:00:00Z" }] }, cards: [] };
+  const b = { id: "b", line: "B", state: "closed", lead: { decisions: [{ at: "2026-11-30T15:52:58Z" }] }, cards: [{ decisions: [{ at: "2026-11-30T16:00:00Z" }] }] };
+  const c = { id: "c", line: "C", state: "open", lead: { decisions: [] }, cards: [] };
+  assert.deepEqual(closedTasks([a, b, c]).map((t) => [t.id, t.closedAt]), [["b", "2026-11-30T16:00:00Z"], ["a", "2026-11-30T10:00:00Z"]]);
+  assert.deepEqual(closedTasks(null), []);
+});
+
+test("decisionLines says what the owner decided on a card, oldest first", () => {
+  assert.deepEqual(decisionLines({ decisions: [
+    { kind: "question", text: "Trim the line or slow the clip?", answer: "Trim the line" },
+    { kind: "publish", text: "Week two queue. OK?", answer: "approved: swap 3 and 4" },
+    { kind: "pr", text: "x", answer: "declined" },
+  ] }), ["Q: Trim the line or slow the clip? → Trim the line", "publish: approved, swap 3 and 4", "pr: declined"]);
+  assert.deepEqual(decisionLines({}), []);
+});
+
+test("closedTasks uses the close time task.sh records, keeps stopped tasks, and handles a task with no decisions", () => {
+  const a = { id: "a", line: "A", state: "closed", closed: "2026-11-30T15:53:00Z", lead: { decisions: [{ at: "2026-11-30T15:52:58Z" }] }, cards: [] };
+  const s = { id: "s", line: "S", state: "stopped", lead: { decisions: [] }, cards: [], created: "2026-11-30T17:00:00Z" };
+  const n = { id: "n", line: "N", state: "closed", lead: {}, cards: [] };
+  assert.deepEqual(closedTasks([a, s, n]).map((t) => [t.id, t.closedAt]), [["s", "2026-11-30T17:00:00Z"], ["a", "2026-11-30T15:53:00Z"], ["n", ""]]);
 });

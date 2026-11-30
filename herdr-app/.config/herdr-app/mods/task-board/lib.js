@@ -282,3 +282,18 @@ export function keyMark(label, key) {
   if (!key) return [label, "", "", ""];
   return i < 0 ? [label, "", "", key] : [label.slice(0, i), label[i], label.slice(i + 1), ""];
 }
+
+// archived and stopped tasks, newest first; closedAt is when task.sh closed it, else the last decision, else when it started
+export function closedTasks(list) {
+  const last = (t) => [...(t.lead?.decisions ?? []), ...(t.cards ?? []).flatMap((c) => c.decisions ?? [])].map((d) => d.at).sort().pop() ?? "";
+  return (list ?? []).filter((t) => t.state === "closed" || t.state === "stopped").map((t) => ({ ...t, closedAt: t.closed ?? (last(t) || t.created) ?? "" }))
+    .sort((a, b) => b.closedAt.localeCompare(a.closedAt));
+}
+
+// what the owner decided on a card, one line each, oldest first
+export function decisionLines(card) {
+  return (card?.decisions ?? []).map((d) => {
+    const m = String(d.answer).match(/^(approved|declined)(?:: (.*))?$/);
+    return m ? `${d.kind}: ${m[1]}${m[2] ? `, ${m[2]}` : ""}` : `Q: ${headline(d.text)} → ${d.answer}`;
+  });
+}
