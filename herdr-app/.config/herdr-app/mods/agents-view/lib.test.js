@@ -524,15 +524,12 @@ test("perform: show calls terminal.show with the terminal and the right-hand pan
   assert.deepEqual(none, [], "no right-hand pane: nothing is called");
 });
 
-test("main-agents layout: the leads list is the agents-view block in the side panel, the tab bar is tabs-agents, control-room is gone", async () => {
+test("main-agents layout: the task board replaced the leads list, so no agents-view block or ask badge, and the tab bar is the stock tabs", async () => {
   const { readFileSync, existsSync } = await import("node:fs");
   const l = JSON.parse(readFileSync(new URL("../../layouts/main-agents.json", import.meta.url), "utf8"));
   const find = (n, f) => (f(n) ? [n] : (n.children ?? []).flatMap((c) => find(c, f)));
-  const [stack] = find(l, (n) => n.id === "panel-body");
-  assert.deepEqual(stack.children.map((c) => c.id), ["files", "changes", "token-cost", "agents-view"]);
-  assert.deepEqual(find(l, (n) => n.content?.mod === "agents-view").map((n) => n.id), ["inbox", "agents-view"], "the leads list is one block of the side panel; the ask count sits in the tab bar (kuchbhi#1360)");
-  assert.deepEqual(find(l, (n) => n.id === "tabs-row")[0].children.map((c) => [c.id, c.content.props ?? null]), [["tabs", null], ["inbox", { badge: true }]]);
-  assert.equal(find(l, (n) => n.id === "tabs")[0].content.mod, "tabs-agents");
+  assert.deepEqual(find(l, (n) => n.content?.mod === "agents-view"), [], "the leads list and its ask badge are gone (kuchbhi#1408)");
+  assert.equal(find(l, (n) => n.id === "tabs")[0].content.mod, "tabs");
   const ids = find(l, () => true).map((n) => n.id);
   assert.equal(new Set(ids).size, ids.length, "block ids are unique (a clash drew the view in the sidebar)");
   assert.equal(existsSync(new URL("../../layouts/control-room.json", import.meta.url)), false);

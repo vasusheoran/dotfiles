@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -119,4 +119,278 @@ test("the lead is woken only when it is idle or done, never on a prompt or mid-t
   assert.equal(leadCanTake({ state: "live", status: null }), false);
   assert.equal(leadCanTake(undefined), true); // gone: `task send` resumes it
   assert.equal(leadCanTake({ state: "exited", status: null }), true);
+});
+
+const sp = (id, tabs) => ({ id, tabs: tabs.map((t) => ({ id: t })) });
+const at = (space, tab) => ({ space, tab });
+const boardPane = (tab) => ({ pane: "p-b", terminal: null, mod: "task-board", tab });
+
+test("the key opens a Tasks tab in this space when there is none", () => {
+  const r = toggleTab({ spaces: [sp("s1", ["a"])], panes: [], focused: at("s1", "a"), from: null, mod: "task-board" });
+  assert.deepEqual(r.steps, [["tab.new", { mod: "task-board", name: "Tasks" }]]);
+  assert.deepEqual(r.from, at("s1", "a"));
+});
+
+test("the key switches to the existing Tasks tab, even in another space", () => {
+  const r = toggleTab({ spaces: [sp("s1", ["a"]), sp("s2", ["b"])], panes: [boardPane("b")], focused: at("s1", "a"), from: null, mod: "task-board" });
+  assert.deepEqual(r.steps, [["space.select", { id: "s2" }], ["tab.select", { id: "b" }]]);
+  assert.deepEqual(r.from, at("s1", "a"));
+});
+
+test("on the Tasks tab, the key goes back to the tab you came from", () => {
+  const r = toggleTab({ spaces: [sp("s1", ["a", "b"])], panes: [boardPane("b")], focused: at("s1", "b"), from: at("s1", "a"), mod: "task-board" });
+  assert.deepEqual(r.steps, [["tab.select", { id: "a" }]]);
+});
+
+test("on the Tasks tab with nowhere to go back to, the key does nothing", () => {
+  const r = toggleTab({ spaces: [sp("s1", ["b"])], panes: [boardPane("b")], focused: at("s1", "b"), from: at("s1", "gone"), mod: "task-board" });
+  assert.deepEqual(r.steps, []);
+});
+
+const entry = (content) => JSON.stringify({ type: "assistant", message: { content } });
+
+test("lastActivity shows the newest step: a tool call names the tool and what it is doing", () => {
+  const log = [entry([{ type: "text", text: "Reading the reels data." }]), entry([{ type: "tool_use", name: "Bash", input: { command: "ls reels/", description: "List the reels folder" } }])].join("\n");
+  assert.equal(lastActivity(log), "Bash: List the reels folder");
+});
+
+test("lastActivity falls back to a tool's command or file when it has no description", () => {
+  assert.equal(lastActivity(entry([{ type: "tool_use", name: "Read", input: { file_path: "/x/plan.md" } }])), "Read: /x/plan.md");
+  assert.equal(lastActivity(entry([{ type: "tool_use", name: "Bash", input: { command: "gh issue view 1246" } }])), "Bash: gh issue view 1246");
+});
+
+test("lastActivity prefers words when the newest entry is text", () => {
+  const log = [entry([{ type: "tool_use", name: "Bash", input: { command: "x" } }]), entry([{ type: "text", text: "Week one: 12 reels." }])].join("\n");
+  assert.equal(lastActivity(log), "Week one: 12 reels.");
+  assert.equal(lastActivity(""), null);
+});
+
+test("a live lead with no pane gets a tab, once", () => {
+  const tasks = [{ id: "a", lead: { terminal: "t1" } }, { id: "b", lead: { terminal: "t2" } }, { id: "c", lead: { terminal: "t3" } }, { id: "d", lead: { terminal: "t4" } }];
+  const terms = { t1: { state: "live" }, t2: { state: "live" }, t3: { state: "exited" }, t4: { state: "live" } };
+  const panes = [{ terminal: "t2", tab: "x" }];
+  assert.deepEqual(leadsToKeep(tasks, terms, panes, new Set(["t4"])), [{ task: "a", terminal: "t1" }]);
+});
+
+test("ago says how long a card has been going, in the largest whole unit", () => {
+  const now = Date.parse("2026-11-30T15:00:00Z");
+  assert.equal(ago("2026-11-30T14:59:30Z", now), "<1m");
+  assert.equal(ago("2026-11-30T14:48:00Z", now), "12m");
+  assert.equal(ago("2026-11-30T12:30:00Z", now), "2h");
+  assert.equal(ago("2026-11-28T15:00:00Z", now), "2d");
+  assert.equal(ago(null, now), "");
+});
+
+const GATE = "OK to schedule week two? Queue page: /Users/x/reels/out/queue/index.html (7 reels; why: week-one report https://github.com/o/r/issues/1246#issuecomment-72). Please play one reel: /Users/x/reels/out/r14-en.mp4. Reply 'OK'.";
+
+test("gateLinks turns the gate's links and files into named buttons, in order", () => {
+  assert.deepEqual(gateLinks(GATE), [
+    { label: "index.html", url: "/Users/x/reels/out/queue/index.html" },
+    { label: "o/r#1246 comment", url: "https://github.com/o/r/issues/1246#issuecomment-72" },
+    { label: "r14-en.mp4", url: "/Users/x/reels/out/r14-en.mp4" },
+  ]);
+});
+
+test("gateLinks reads markdown links and bare issue refs, once each", () => {
+  assert.deepEqual(gateLinks("See [the report](https://x.dev/r) and zakshahq/kuchbhi#12, again https://x.dev/r."), [
+    { label: "the report", url: "https://x.dev/r" },
+    { label: "zakshahq/kuchbhi#12", url: "https://github.com/zakshahq/kuchbhi/issues/12" },
+  ]);
+  assert.deepEqual(gateLinks("no links here"), []);
+});
+
+test("headline is the gate's first sentence, without its links", () => {
+  assert.equal(headline(GATE), "OK to schedule week two?");
+  assert.equal(headline("Merge PR https://github.com/o/r/pull/3 now. Then more."), "Merge PR now.");
+});
+
+test("newlyWaiting names the gates that opened since the last look; the first look tells nobody", () => {
+  const before = { "a/c1": "t1", "a/lead": "t2" };
+  assert.deepEqual(newlyWaiting(null, before), []);
+  assert.deepEqual(newlyWaiting(before, before), []);
+  assert.deepEqual(newlyWaiting(before, { "a/c1": "t1", "a/lead": "t3", "b/c2": "t4" }), ["a/lead", "b/c2"]);
+  assert.deepEqual(newlyWaiting(before, {}), []);
+});
+
+const item = (title, status, priority, number, repository = "zakshahq/kuchbhi") =>
+  ({ status, priority, content: { title, number, repository, url: `https://github.com/${repository}/issues/${number}` } });
+
+test("nextLeads offers P0 cards first, then open epics (in progress first), then urgent Ready cards", () => {
+  const items = [
+    item("Epic 09: Reels round 1", "Ready", "P1", 9),
+    item("Epic 11: Filtering categories", "In progress", "P2", 11),
+    item("Epic 15: One source of truth", "Backlog", null, 15),
+    item("Epic 01: Launch", "Done", "P1", 1),
+    item("Fix login loop", "Ready", "P0", 50),
+    item("Polish footer", "Ready", "P2", 51),
+    item("Epic 07: Pricing truth", "Needs answer", null, 7),
+  ];
+  assert.deepEqual(nextLeads(items, []).map((x) => x.number), [50, 11, 9, 7]);
+  assert.equal(nextLeads(items, [])[1].line, "Epic 11: Filtering categories (zakshahq/kuchbhi#11)");
+});
+
+test("nextLeads leaves out what an open task already names", () => {
+  const items = [item("Epic 09: Reels round 1", "Ready", "P1", 9), item("Epic 11: Filtering", "In progress", "P2", 11)];
+  assert.deepEqual(nextLeads(items, [{ line: "lead zakshahq/kuchbhi#11 to done" }]).map((x) => x.number), [9]);
+  assert.deepEqual(nextLeads(items, [{ line: "reels https://github.com/zakshahq/kuchbhi/issues/9" }]).map((x) => x.number), [11]);
+});
+
+test("lastActivity names an MCP tool by its own short name, and reads a url when nothing else says what for", () => {
+  assert.equal(lastActivity(entry([{ type: "tool_use", name: "mcp__claude-in-chrome__browser_batch", input: { actions: [] } }])), "browser_batch");
+  assert.equal(lastActivity(entry([{ type: "tool_use", name: "mcp__claude-in-chrome__navigate", input: { url: "https://instagram.com/zakshahq" } }])), "navigate: https://instagram.com/zakshahq");
+});
+
+test("leadState says what the lead is doing in the owner's words, never a bare 'done'", () => {
+  assert.equal(leadState({ state: "live", status: "working" }), "working");
+  assert.equal(leadState({ state: "live", status: "done" }), "waiting on its cards");
+  assert.equal(leadState({ state: "live", status: "idle" }), "waiting on its cards");
+  assert.equal(leadState({ state: "live", status: "blocked" }), "stuck at a prompt: Peek");
+  assert.equal(leadState({ state: "live" }), "no status: a prompt may be waiting, Peek");
+  assert.equal(leadState(undefined), "not running: Tell resumes it");
+});
+
+test("lastAnswer shows the owner's last reply on a card, so a new question reads as new", () => {
+  assert.equal(lastAnswer({ decisions: [{ kind: "question", answer: "old" }, { kind: "question", answer: "test flight has 1.6.1 not in distribution" }] }),
+    "You answered: test flight has 1.6.1 not in distribution");
+  assert.equal(lastAnswer({ decisions: [{ kind: "publish", answer: "approved" }] }), "You approved the last publish");
+  assert.equal(lastAnswer({ decisions: [{ kind: "pr", answer: "declined: tests first" }] }), "You declined the last pr: tests first");
+  assert.equal(lastAnswer({ decisions: [] }), "");
+  assert.equal(lastAnswer({}), "");
+});
+
+const MCP_LIST = `Checking MCP server health…
+
+canvas: http://127.0.0.1:8618/mcp (HTTP) - ✔ Connected
+aws-mcp: uvx mcp-proxy-for-aws@latest https://aws-mcp.us-east-1.api.aws/mcp --metadata X=y - ! Connected · tools fetch failed — Your session has expired or credentials have changed. Please reauthenticate using 'aws login'.
+db: bash scripts/db-mcp.sh - ✗ Failed to connect
+vault: bash scripts/vault-mcp.sh - ✔ Connected
+`;
+
+test("mcpProblems lists the MCP servers that are not fully up, with what to do", () => {
+  assert.deepEqual(mcpProblems(MCP_LIST), [
+    { name: "aws-mcp", why: "session expired: run aws login" },
+    { name: "db", why: "failed to connect" },
+  ]);
+  assert.deepEqual(mcpProblems("canvas: x - ✔ Connected\n"), []);
+  assert.deepEqual(mcpProblems(""), []);
+});
+
+test("gateCommands finds the commands a gate asks for: code spans that read as commands, and text after Run:", () => {
+  const c2 = "Submit iOS 1.6.1. Steps: (1) In App Store Connect, add the text of ios/fastlane/review-notes/x.txt. (2) Run: gh workflow run ios-release.yml -R zakshahq/kuchbhi -f submit=true -f build=44 (Mac runner). (3) After approval, check.";
+  assert.deepEqual(gateCommands(c2), ["gh workflow run ios-release.yml -R zakshahq/kuchbhi -f submit=true -f build=44"]);
+  assert.deepEqual(gateCommands("OK to run `vault kv get -field=key_id secret/bastion/ios/asc`? Or `aws login` first. Not `main`."),
+    ["vault kv get -field=key_id secret/bastion/ios/asc", "aws login"]);
+  assert.deepEqual(gateCommands("No commands here."), []);
+});
+
+// the board's statuses for some cards, and each epic's sub-issues as GitHub returns them
+const BOARD = [
+  item("Epic 02: Security", "In progress", "P1", 162), item("Epic 10: Legacy DNS", "In progress", "P1", 562),
+  item("Epic 22: Forgot password", "In progress", "P1", 1381), item("Epic 15: One source", "Backlog", null, 458),
+  item("Rotate secrets", "Ready", "P0", 1199), item("Pilot site", "Blocked", "P1", 600), item("Harden x", "Ready", "P2", 170),
+  item("Fix y", "In progress", "P2", 171), item("Refactor z", "Ready", "P2", 459),
+];
+const sub = (number, state = "OPEN") => ({ number, state, repository: { nameWithOwner: "zakshahq/kuchbhi" } });
+const SEARCH = { data: { search: { nodes: [
+  { number: 162, title: "Epic 02: Security", subIssues: { nodes: [sub(170), sub(171), sub(1, "CLOSED")] } },
+  { number: 562, title: "Epic 10: Legacy DNS", subIssues: { nodes: [sub(600), sub(2, "CLOSED")] } },
+  { number: 1381, title: "Epic 22: Forgot password", subIssues: { nodes: [sub(3, "CLOSED"), sub(4, "CLOSED"), sub(5, "CLOSED")] } },
+  { number: 458, title: "Epic 15: One source", subIssues: { nodes: [sub(459)] } },
+  { number: 9, title: "Not an epic", subIssues: { nodes: [] } },
+] } } };
+
+test("epicSubs keys each epic's sub-issues by repo#number", () => {
+  const s = epicSubs(SEARCH, "zakshahq/kuchbhi");
+  assert.deepEqual(Object.keys(s), ["zakshahq/kuchbhi#162", "zakshahq/kuchbhi#562", "zakshahq/kuchbhi#1381", "zakshahq/kuchbhi#458"]);
+  assert.deepEqual(s["zakshahq/kuchbhi#162"], [{ key: "zakshahq/kuchbhi#170", closed: false }, { key: "zakshahq/kuchbhi#171", closed: false }, { key: "zakshahq/kuchbhi#1", closed: true }]);
+});
+
+test("with sub-issues known, an epic is offered only when a card in it is Ready or In progress, and says how many", () => {
+  const leads = nextLeads(BOARD, [], epicSubs(SEARCH, "zakshahq/kuchbhi"));
+  assert.deepEqual(leads.map((x) => x.number), [1199, 162]);
+  assert.equal(leads[1].counts, "1 ready · 1 in progress");
+});
+
+test("stuckEpics names the open epics with nothing to lead, and why", () => {
+  assert.deepEqual(stuckEpics(BOARD, [], epicSubs(SEARCH, "zakshahq/kuchbhi")).map((x) => [x.number, x.why]), [
+    [562, "1 card left, Blocked"],
+    [1381, "all 3 cards closed"],
+    [458, "epic in Backlog · 1 ready"],
+  ]);
+  assert.deepEqual(stuckEpics(BOARD, [{ line: "zakshahq/kuchbhi#562" }], epicSubs(SEARCH, "zakshahq/kuchbhi")).map((x) => x.number), [1381, 458]);
+});
+
+test("nextLeads puts epics before P1 cards, so a long list of cards cannot push an epic out", () => {
+  const items = [...Array.from({ length: 12 }, (_, k) => item(`Card ${k}`, "Ready", "P1", 100 + k)), item("Epic 02: Security", "Needs answer", "P1", 2)];
+  assert.equal(nextLeads(items, [])[0].number, 2);
+  assert.equal(nextLeads(items, []).length, 10);
+});
+
+test("a merged PR does not finish a card whose session is still working on more", () => {
+  assert.equal(column(card({ pr: "https://x/pull/1" }), { term: live("working"), pr: "MERGED" }), "working");
+  assert.equal(column(card({ pr: "https://x/pull/1" }), { term: live("done"), pr: "MERGED" }), "done");
+  assert.equal(column(card({ pr: "https://x/pull/1" }), { term: null, pr: "MERGED" }), "done");
+});
+
+test("fullText keeps a message's lines and words, drops link targets and markdown marks, and caps the length", () => {
+  assert.equal(fullText("**#1414 is merged** (`11cfd8f6`).\n\n- c1 starts [the release](https://x/y) now."), "#1414 is merged (11cfd8f6).\n- c1 starts the release now.");
+  assert.equal(fullText("x".repeat(900)).length, 600);
+  assert.equal(fullText(null), "");
+});
+
+test("keyAction maps keys to board actions, vim keys and arrows alike", () => {
+  for (const [k, a] of [["j", "down"], ["down", "down"], ["k", "up"], ["up", "up"], ["h", "left"], ["left", "left"], ["l", "right"], ["right", "right"],
+    ["]", "next-task"], ["[", "prev-task"], ["enter", "peek"], ["p", "peek"], ["a", "approve"], ["d", "decline"], ["r", "reply"], ["s", "status"],
+    ["o", "open"], ["n", "new"], ["shift-n", "next-lead"], ["0", "lead"], ["f", "fold"], ["shift-r", "recheck"], ["shift-/", "help"], ["?", "help"], ["escape", "escape"]])
+    assert.equal(keyAction(k), a, k);
+  assert.equal(keyAction("x"), null);
+  assert.equal(keyAction("cmd-k"), null);
+});
+
+// columns hold [2, 0, 1, 0, 3] cards; the lead strip sits above them as col -1
+const COUNTS = [2, 0, 1, 0, 3];
+test("moveSel walks a column with j/k and stops at its ends; k from the top goes to the lead", () => {
+  assert.deepEqual(moveSel(COUNTS, { col: 0, row: 0 }, "down"), { col: 0, row: 1 });
+  assert.deepEqual(moveSel(COUNTS, { col: 0, row: 1 }, "down"), { col: 0, row: 1 });
+  assert.deepEqual(moveSel(COUNTS, { col: 0, row: 0 }, "up"), { col: -1, row: 0 });
+  assert.deepEqual(moveSel(COUNTS, { col: -1, row: 0 }, "down"), { col: 0, row: 0 });
+});
+
+test("moveSel h/l skips empty columns and keeps the row when it can", () => {
+  assert.deepEqual(moveSel(COUNTS, { col: 0, row: 1 }, "right"), { col: 2, row: 0 });
+  assert.deepEqual(moveSel(COUNTS, { col: 2, row: 0 }, "right"), { col: 4, row: 0 });
+  assert.deepEqual(moveSel(COUNTS, { col: 4, row: 2 }, "right"), { col: 4, row: 2 });
+  assert.deepEqual(moveSel(COUNTS, { col: 4, row: 2 }, "left"), { col: 2, row: 0 });
+});
+
+test("moveSel starts on the first card that needs you, else the first card, else the lead", () => {
+  assert.deepEqual(moveSel(COUNTS, null, "down"), { col: 2, row: 0 });
+  assert.deepEqual(moveSel([1, 0, 0, 0, 0], null, "down"), { col: 0, row: 0 });
+  assert.deepEqual(moveSel([0, 0, 0, 0, 0], null, "down"), { col: -1, row: 0 });
+  assert.deepEqual(moveSel(COUNTS, { col: 0, row: 5 }, "down"), { col: 0, row: 1 });
+});
+
+test("a session stuck at a prompt shows Needs you even when its PR merged", () => {
+  assert.equal(column(card({ pr: "https://x/pull/1" }), { term: live("blocked"), pr: "MERGED" }), "needs");
+});
+
+test("findSel finds the selected card by id wherever it moved, and nothing when it is gone", () => {
+  const ids = [["c1"], [], ["lead", "c2"], [], []];
+  assert.deepEqual(findSel(ids, "c2"), { col: 2, row: 1 });
+  assert.deepEqual(findSel(ids, "lead"), { col: 2, row: 0 });
+  assert.equal(findSel(ids, "c9"), null);
+  assert.equal(findSel(ids, null), null);
+});
+
+test("keyMark splits a button label around the letter its key types, or adds the key when the label lacks it", () => {
+  assert.deepEqual(keyMark("Approve", "a"), ["", "A", "pprove", ""]);
+  assert.deepEqual(keyMark("Peek", "p"), ["", "P", "eek", ""]);
+  assert.deepEqual(keyMark("Decline", "d"), ["", "D", "ecline", ""]);
+  assert.deepEqual(keyMark("Tell", "r"), ["Tell", "", "", "r"]);
+  assert.deepEqual(keyMark("Status", null), ["Status", "", "", ""]);
+});
+
+test("fullText turns a markdown table into one line per row, cells joined by ·, with no divider row", () => {
+  assert.equal(fullText("Finish line:\n\n| Part | State |\n|---|---|\n| 1. Linux release | In progress |\n| 2. iOS | Done |"),
+    "Finish line:\nPart · State\n1. Linux release · In progress\n2. iOS · Done");
 });

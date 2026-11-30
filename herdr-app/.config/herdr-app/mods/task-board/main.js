@@ -2,25 +2,46 @@
 // Queued / Working / Needs you / In review / Done. A card's column comes from facts (lib.js column), never from an agent's report.
 // Reads `work task ls` every 4s, each linked PR's state at most every 60s, each card's last Claude message at most every 20s.
 // Writes only through `work task …`. When a card turns done or stalled, it sends the task's lead one line (not while the lead is working).
-// Opened as a tab: keys.json binds tab.new {mod: "task-board"}. The zaksha-board mod is separate and untouched.
+// Opened as a tab; it gives each lead a tab of its own (leads run without a pane otherwise). The toggle key opens this mod as a tiny overlay that only switches tabs (toggleTab), then closes. The zaksha-board mod is separate and untouched.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { exec, run, terminals, spaces, theme, home } from "herdr";
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastAssistantText, whyText, logPath, wakes, cliArgv, leadCanTake } from "./lib.js";
+import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, notify, theme, home } from "herdr";
+import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
-const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000;
+const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000, MCP_MS = 120_000;
 const sans = (size, color, text) => div().font_family(SANS).text_size(size).text_color(color).child(text);
 const mono = (size, color, text) => div().font_family(MONO).text_size(size).text_color(color).child(text);
+const FROM_KEY = "task-board.from", FOCUS_KEY = "task-board.focus";
+const STATUS_ASK = "Status? Reply in at most 3 short lines: what is done, what you are doing, what is next.";
+const EPICS_QUERY = 'query { search(query: "repo:zakshahq/kuchbhi is:issue is:open in:title Epic", type: ISSUE, first: 100) { nodes { ... on Issue { number title subIssues(first: 100) { nodes { number state repository { nameWithOwner } } } } } } }';
 const task = (args) => { const [cmd, argv] = cliArgv(args); return exec(cmd, argv); };
 
 export default class TaskBoard extends View {
   init(_props, cx) {
+    if (props()?.overlay) {
+      this.opener = true;
+      const r = toggleTab({ spaces: spaces(), panes: panes(), focused: focused(), from: shared(FROM_KEY) ?? null, mod: "task-board" });
+      setShared(FROM_KEY, r.from);
+      for (const s of r.steps) run(...s);
+      // the board takes the keyboard when it is shown (the key toggled to it, not away from it)
+      if (!r.steps.some((s) => s[0] === "tab.select" && s[1].id === r.from?.tab)) setShared(FOCUS_KEY, Date.now());
+      closeOverlay(props().overlay);
+      return;
+    }
     this.tasks = []; this.sel = null; this.prs = {}; this.why = {}; this.prev = {}; this.pending = {}; this.flash = ""; this.reply = null; this.err = "";
     this.newTask = InputState.new({ placeholder: "New task: one line, then ↵" });
     this.newTask.on("submit", (_e, c) => this.start(c));
     this.answer = InputState.new({ placeholder: "Type, then ↵" });
+    // the lead's reply box is always open: Enter answers its open question, else sends it a message
+    this.leadInput = InputState.new({ placeholder: "Tell the lead, then ↵" });
+    this.leadInput.on("submit", (_e, c) => {
+      const text = this.leadInput.value().trim(), tk = this.tasks.find((x) => x.id === this.sel); if (!text || !tk) return;
+      this.leadInput.set_value("");
+      this.act([tk.lead?.gate?.kind === "question" ? "answer" : "send", tk.id, "lead", text], "sent to the lead", c);
+    });
     this.answer.on("submit", (_e, c) => this.send(c));
+    this.h = cx.focus_handle(); this.selId = null; this.help = false; this.focusSeen = null;
     this.poll(cx);
     cx.timer.every(POLL_MS, (c) => this.poll(c));
   }
@@ -30,10 +51,91 @@ export default class TaskBoard extends View {
     if (r?.code !== 0) { this.err = String(r?.stderr ?? "").trim().split("\n").pop() || "work task ls failed"; return cx.notify(); }
     try { this.tasks = JSON.parse(r.stdout).filter((t) => t.state === "open").sort((a, b) => String(b.created).localeCompare(String(a.created))); this.err = ""; }
     catch { this.err = "work task ls: not JSON"; }
-    if (!this.tasks.some((t) => t.id === this.sel)) this.sel = this.tasks[0]?.id ?? null;
+    if (!this.tasks.some((t) => t.id === this.sel)) this.pickTask(this.tasks[0]?.id ?? null);
+    this.keepLeads();
+    this.tellWaiting();
+    this.makeBoxes();
+    this.readMcp(cx);
     await Promise.all([this.readPrs(), this.readWhy()]);
     this.wake();
     cx.notify();
+  }
+
+  // a new task in view: nothing selected, and the lead's draft (typed for the old task) is cleared
+  pickTask(id) {
+    if (id === this.sel) return;
+    this.sel = id; this.selId = null; this.reply = null; this.leadInput?.set_value("");
+  }
+
+  // a lead runs without a pane, so it shows nowhere; give it a tab named after its task, and keep the tab you are on
+  keepLeads() {
+    this.kept ??= new Set(); this.naming ??= {};
+    for (const k of leadsToKeep(this.tasks, this.terms(), panes(), this.kept)) {
+      this.kept.add(k.terminal); this.naming[k.terminal] = this.tasks.find((t) => t.id === k.task)?.line ?? k.task;
+      // terminal.keep finishes in the background, so the tab you were on is restored once the new tab exists
+      (this.back ??= {})[k.terminal] = focused()?.tab ?? null;
+      run("terminal.keep", { terminal: k.terminal, place: "tab" });
+    }
+    for (const [terminal, line] of Object.entries(this.naming)) {
+      const pane = panes().find((p) => p.terminal === terminal);
+      if (!pane) continue;
+      run("tab.rename", { id: pane.tab, name: `Lead: ${line.slice(0, 28)}` });
+      if (this.back?.[terminal] && focused()?.tab === pane.tab) run("tab.select", { id: this.back[terminal] });
+      delete this.naming[terminal]; delete this.back?.[terminal];
+    }
+  }
+
+  // a gate that opens posts a notification, so nobody has to watch the board; the first look after a start posts none
+  tellWaiting() {
+    const now = {}, gates = {};
+    for (const t of this.tasks) for (const [id, x] of [["lead", t.lead], ...t.cards.map((c) => [c.id, c])])
+      if (x?.gate) { now[`${t.id}/${id}`] = x.gate.at; gates[`${t.id}/${id}`] = { task: t, gate: x.gate }; }
+    for (const k of newlyWaiting(this.seenGates ?? null, now)) {
+      const { task: t, gate } = gates[k], boardTab = panes().find((p) => p.mod === "task-board")?.tab;
+      notify({ title: `Needs you: ${t.line.slice(0, 48)}`, body: headline(gate.text), level: "warning", action: boardTab ? { name: "tab.select", args: { id: boardTab } } : undefined });
+    }
+    this.seenGates = now;
+  }
+
+  // a waiting card's own reply box: Enter asks (or answers a question); Approve and Decline send what is typed as their note
+  // made in the poll, because input state cannot be made during render
+  makeBoxes() {
+    const inputs = (this.inputs ??= {}), ctx = (this.ctx ??= {});
+    for (const t of this.tasks) for (const [id, x] of [["lead", t.lead], ...t.cards.map((c) => [c.id, c])]) {
+      const key = `${t.id}/${id}`, q = x?.gate?.kind === "question";
+      if (!x?.gate) continue;
+      const old = ctx[key];
+      ctx[key] = { task: t.id, card: id, question: q, at: x.gate.at };
+      // a replaced gate gets an empty box; a new kind gets a new box, for its own placeholder
+      if (inputs[key] && old?.at !== x.gate.at) { if (old?.question === q) inputs[key].set_value(""); else delete inputs[key]; }
+      if (inputs[key]) continue;
+      inputs[key] = InputState.new({ placeholder: q ? "Your answer, then ↵" : "Ask (↵), or a note for Approve / Decline" });
+      inputs[key].on("submit", (_e, cx) => {
+        const text = inputs[key].value().trim(), c = ctx[key]; if (!text) return;
+        inputs[key].set_value("");
+        this.act([c.question ? "answer" : "send", c.task, c.card, text], `sent to ${c.card}`, cx);
+      });
+    }
+  }
+
+  decide(key, verb, tk, c, g, cx) {
+    const input = this.inputs?.[key], note = input?.value().trim() ?? "";
+    if (verb === "decline" && !note) { this.flash = "Type why in the box, then Decline"; input?.focus(); return; }
+    input?.set_value("");
+    this.act([verb, tk.id, c.id, "--at", g.at, ...(note ? [note] : [])], verb === "approve" && g.kind === "finish" ? "finish line agreed" : `${verb}d ${c.id}`, cx);
+  }
+
+  // MCP servers the task's folder uses (db, vault, aws-mcp…) that are down: `claude mcp list` there, every 2 min, one at a time
+  readMcp(cx) {
+    const m = (this.mcp ??= {}), now = Date.now();
+    for (const cwd of new Set(this.tasks.map((t) => t.cwd))) {
+      if (m[cwd]?.busy || now - (m[cwd]?.at ?? 0) < MCP_MS) continue;
+      m[cwd] = { ...m[cwd], busy: true, at: now };
+      exec("claude", ["mcp", "list"], { cwd, timeout: 60000 }).then((r) => {
+        m[cwd] = { at: Date.now(), problems: r?.code === 0 ? mcpProblems(r.stdout) : m[cwd]?.problems ?? [] };
+        cx.notify();
+      }).catch(() => { m[cwd] = { at: Date.now(), problems: m[cwd]?.problems ?? [] }; });
+    }
   }
 
   async readPrs() {
@@ -44,15 +146,16 @@ export default class TaskBoard extends View {
     }));
   }
 
-  // the last thing each session said: its Claude log's last assistant text, else its screen's last line
+  // each session's newest step (its words, else the tool it is running): every poll while working, else every 20s
   async readWhy() {
-    const now = Date.now(), items = this.tasks.flatMap((t) => [{ key: `${t.id}/lead`, cwd: t.cwd, ...t.lead }, ...t.cards.map((c) => ({ key: `${t.id}/${c.id}`, cwd: t.cwd, ...c }))]);
-    const due = items.filter((x) => x.session && now - (this.why[x.key]?.at ?? 0) >= WHY_MS);
+    const terms = this.terms(), now = Date.now(), items = this.tasks.flatMap((t) => [{ key: `${t.id}/lead`, cwd: t.cwd, ...t.lead }, ...t.cards.map((c) => ({ key: `${t.id}/${c.id}`, cwd: t.cwd, ...c }))]);
+    const due = items.filter((x) => x.session && now - (this.why[x.key]?.at ?? 0) >= (terms[x.terminal]?.status === "working" || now - (this.asked?.[x.key] ?? 0) < 120_000 ? POLL_MS - 500 : WHY_MS));
     await Promise.all(due.map(async (x) => {
-      const log = await exec("tail", ["-c", "200000", logPath(home(), x.cwd, x.session)]).catch(() => null);
-      let text = log?.code === 0 ? lastAssistantText(log.stdout) : null, screen = "";
+      // only the last few assistant lines: one tool result (a screenshot) can be bigger than any fixed tail
+      const log = await exec("sh", ["-c", 'tail -c 8000000 "$1" | grep -F \'"type":"assistant"\' | tail -n 5', "sh", logPath(home(), x.cwd, x.session)]).catch(() => null);
+      let text = log?.code === 0 ? lastActivity(log.stdout) : null, screen = "";
       if (!text && x.terminal) { const s = await exec("hc", ["read", x.terminal, "--lines", "15"]).catch(() => null); screen = s?.code === 0 ? String(s.stdout) : ""; }
-      this.why[x.key] = { text: whyText(text, screen), at: now };
+      this.why[x.key] = { text: whyText(text, screen), full: text ? fullText(text) : whyText(null, screen), at: now };
     }));
   }
 
@@ -65,7 +168,12 @@ export default class TaskBoard extends View {
     const terms = this.terms();
     for (const t of this.tasks) {
       const g = this.groups(t), now = Object.fromEntries(Object.values(g).flat().filter((c) => c.id !== "lead").map((c) => [c.id, c.col]));
-      for (const w of wakes(this.prev[t.id] ?? null, now)) (this.pending[t.id] ??= {})[w.id] = w.col;
+      // a card whose merged PR flips it between working and done tells the lead "done" once
+      for (const w of wakes(this.prev[t.id] ?? null, now)) {
+        const k = `${t.id}/${w.id}`;
+        if (w.col === "done") { if ((this.toldDone ??= new Set()).has(k)) continue; this.toldDone.add(k); }
+        (this.pending[t.id] ??= {})[w.id] = w.col;
+      }
       this.prev[t.id] = now;
       const p = this.pending[t.id], lead = terms[t.lead?.terminal];
       if (!p || !Object.keys(p).length || !leadCanTake(lead)) continue;
@@ -79,7 +187,7 @@ export default class TaskBoard extends View {
     const line = this.newTask.value().trim(); if (!line) return;
     const cwd = spaces().find((s) => s.active)?.folder ?? home();
     this.newTask.set_value(""); this.flash = `starting: ${line}`;
-    task(["new", "--cwd", cwd, line]).then((r) => { this.flash = r?.code === 0 ? `started ${String(r.stdout).trim()}` : `not started: ${String(r?.stderr ?? "").trim()}`; if (r?.code === 0) this.sel = String(r.stdout).trim(); this.poll(cx); });
+    task(["new", "--cwd", cwd, line]).then((r) => { this.flash = r?.code === 0 ? `started ${String(r.stdout).trim()}` : `not started: ${String(r?.stderr ?? "").trim()}`; if (r?.code === 0) this.pickTask(String(r.stdout).trim()); this.poll(cx); });
     cx.notify();
   }
 
@@ -95,58 +203,213 @@ export default class TaskBoard extends View {
     task(args).then((r) => { this.flash = r?.code === 0 ? ok : `failed: ${String(r?.stderr ?? "").trim().split("\n").pop()}`; this.poll(cx); });
   }
 
+  // the bigger goal every card works toward: agreed, waiting for your OK, or not proposed yet
+  finishLine(t, tk) {
+    const proposed = tk.lead?.gate?.kind === "finish" ? tk.lead.gate.text : null, text = tk.finish || proposed, open = !!this.expanded?.[`${tk.id}/finish`];
+    const label = tk.finish ? "Goal · agreed" : proposed ? "Goal · proposed, needs your OK" : "Goal · the lead proposes one";
+    return v_flex().w_full().gap(2)
+      .child(h_flex().w_full().gap(8).child(mono(10, tk.finish ? t.working : t.accent, label).flex_none())
+        .when((text ?? "").length > 160, (e) => e.child(div().id("finish:more").text_size(11).text_color(t.accent).cursor_pointer()
+          .on_click((_e, cx) => { cx.stop_propagation(); (this.expanded ??= {})[`${tk.id}/finish`] = !open; cx.notify(); }).child(open ? "Less" : "More"))))
+      .when(!!text, (e) => e.child(sans(12, t.foreground, text).w_full().when(!open, (x) => x.max_h(36).overflow_hidden())));
+  }
+
+  // Next lead: read the Zaksha board, offer what to lead next; a pick fills the new-task box to edit and start
+  findNext(cx) {
+    this.next = { state: "loading", items: [] }; cx.notify();
+    // the board's items, and each open epic's sub-issues so an epic with nothing left to do is not offered
+    Promise.all([
+      exec("gh", ["project", "item-list", "1", "--owner", "zakshahq", "-L", "1000", "--format", "json"], { timeout: 60000 }),
+      exec("gh", ["api", "graphql", "-f", `query=${EPICS_QUERY}`], { timeout: 60000 }).catch(() => null),
+    ]).then(([r, e]) => {
+      try {
+        const items = JSON.parse(r.stdout).items;
+        let subs = null; try { subs = epicSubs(JSON.parse(e.stdout), "zakshahq/kuchbhi"); } catch {}
+        this.next = { state: "ready", items: nextLeads(items, this.tasks, subs), stuck: subs ? stuckEpics(items, this.tasks, subs) : [], open: false };
+      } catch { this.next = { state: "error", items: [], stuck: [], why: String(r?.stderr ?? "").trim().split("\n").pop() || "gh project item-list failed" }; }
+      cx.notify();
+    }).catch((err) => { this.next = { state: "error", items: [], stuck: [], why: `gh did not run: ${err}` }; cx.notify(); });
+  }
+
+  nextList(t) {
+    const n = this.next;
+    return v_flex().id("next").w_full().px(10).pb(8).gap(4)
+      .child(h_flex().w_full().items_center().child(sans(11, t.dim, n.state === "loading" ? "Reading the board…" : n.state === "error" ? n.why : n.items.length ? "Pick one to lead" : "Nothing open to lead").flex_1())
+        .child(this.btn(t, "next:close", "×", () => { this.next = null; })))
+      .children(n.items.map((x, i) => v_flex().id(`next:${i}`).w_full().p(6).gap(2).rounded(5).border_1().border_color(t.border).bg(t.raised).cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { this.newTask.set_value(x.line); this.newTask.focus(); this.next = null; cx.notify(); })
+        .child(sans(12, t.foreground, x.title).w_full().max_h(34).overflow_hidden())
+        .child(mono(10, t.dim, [x.counts || x.status, x.priority, `#${x.number}`].filter(Boolean).join(" · ")))))
+      .when(n.stuck?.length > 0, (e) => e.child(div().id("stuck:fold").text_size(11).text_color(t.accent).cursor_pointer().pt(4)
+        .on_click((_e, cx) => { cx.stop_propagation(); n.open = !n.open; cx.notify(); }).child(`${n.open ? "▾" : "▸"} Nothing to lead (${n.stuck.length})`)))
+      .when(!!n.open, (e) => e.children(n.stuck.map((x, i) => v_flex().id(`stuck:${i}`).w_full().p(6).gap(2).rounded(5).border_1().border_color(t.border).bg(t.raised)
+          .child(sans(12, t.muted, x.title).w_full().max_h(34).overflow_hidden()).child(mono(10, t.blocked, `${x.why} · #${x.number}`))))
+        .child(div().id("stuck:groom").p(6).rounded(5).border_1().border_color(t.accent).text_size(12).text_color(t.accent).cursor_pointer()
+          .on_click((_e, cx) => { this.newTask.set_value("groom the board"); this.newTask.focus(); this.next = null; cx.notify(); })
+          .child("↳ groom the board")));
+  }
+
+  // the lead: its state in yellow, its last message in full, and a reply box that stays open; folds to one line
+  leadStrip(t, tk, lead, why) {
+    const folded = !!this.leadFolded, full = this.why[`${tk.id}/lead`]?.full ?? why;
+    const top = h_flex().w_full().gap(8).items_center()
+      .child(div().id("lead:fold").text_size(11).text_color(t.working).cursor_pointer().flex_none()
+        .on_click((_e, cx) => { cx.stop_propagation(); this.leadFolded = !folded; cx.notify(); }).child(folded ? "▸" : "▾"))
+      .child(mono(11, t.working, `Lead · ${leadState(lead)}`).flex_none())
+      .child(folded ? sans(11, t.muted, why).flex_1().min_w(0).truncate() : div().flex_1())
+      .when(!!tk.lead?.session, (e) => e.child(this.btn(t, "lead:status", "Status", (cx) => { this.leadFolded = false; (this.asked ??= {})[`${tk.id}/lead`] = Date.now(); this.act(["send", tk.id, "lead", STATUS_ASK], "asked the lead for status", cx); })))
+      .when(!!tk.lead?.terminal, (e) => e.child(this.btn(t, "lead:peek", "Peek", () => run("terminal.peek", { terminal: tk.lead.terminal }))));
+    return v_flex().w_full().gap(6).p(6).rounded(6).border_1().border_color(t.working).when(this.selId === "@lead", (e) => e.bg(t.selected)).child(top)
+      .when(!folded && !!full, (e) => e.child(sans(12, t.foreground, full).w_full().max_h(126).overflow_hidden()))
+      .when(!folded, (e) => e.child(Input.new(this.leadInput).w_full().h(28).px(6).rounded(5).border_1().border_color(t.border).bg(t.background).text_size(12)));
+  }
+
+  // the board's keyboard: bare keys act only while the board itself has the keyboard; Esc leaves a text box
+  keys(root) {
+    return root.track_focus(this.h).on_key_down((e, cx) => this.key(e, cx));
+  }
+
+  key(e, cx) {
+    if (!this.h.is_focused()) { if (e.keystroke === "escape") { this.h.focus(); cx.stop_propagation(); cx.notify(); } return; }
+    const a = keyAction(e.keystroke); if (!a) return;
+    cx.stop_propagation();
+    const tk = this.tasks.find((x) => x.id === this.sel), i = this.tasks.indexOf(tk);
+    if (a === "next-task" || a === "prev-task") { const n = this.tasks[i + (a === "next-task" ? 1 : -1)]; if (n) this.pickTask(n.id); }
+    else if (a === "new") this.newTask.focus();
+    else if (a === "next-lead") this.findNext(cx);
+    else if (a === "fold") this.folded = !this.folded;
+    else if (a === "help") this.help = !this.help;
+    else if (a === "recheck" && tk && this.mcp?.[tk.cwd] && !this.mcp[tk.cwd].busy) { this.mcp[tk.cwd].at = 0; this.readMcp(cx); }
+    else if (a === "escape") { if (this.next) this.next = null; else this.selId = null; }
+    else if (tk) this.cardKey(a, tk, cx);
+    cx.notify();
+  }
+
+  cardKey(a, tk, cx) {
+    const g = this.groups(tk), counts = COLUMNS.map(([k]) => g[k].length);
+    // the selection is a card id ("@lead" for the strip), so a card that moves between polls stays selected
+    const ids = COLUMNS.map(([k]) => g[k].map((x) => x.id)), at = this.selId === "@lead" ? { col: -1, row: 0 } : findSel(ids, this.selId);
+    const to = (pos) => { this.selId = pos.col === -1 ? "@lead" : ids[pos.col][pos.row]; };
+    if (["down", "up", "left", "right"].includes(a)) { to(moveSel(counts, at, a)); return; }
+    if (a === "lead") { this.selId = "@lead"; return; }
+    if (!at) { if (!this.selId) to(moveSel(counts, null, "down")); else this.flash = "that card is gone; pick another"; return; }
+    const c = at.col >= 0 ? g[COLUMNS[at.col][0]][at.row] : null, key = c ? `${tk.id}/${c.id}` : `${tk.id}/lead`;
+    const who = c ? c.id : "lead", gate = c ? c.gate : tk.lead?.gate, term = c ? c.terminal : tk.lead?.terminal;
+    if (a === "peek" && term) run("terminal.peek", { terminal: term });
+    else if ((a === "approve" || a === "decline") && gate && gate.kind !== "question") this.decide(key, a, tk, c ?? { id: "lead" }, gate, cx);
+    else if (a === "reply") {
+      if (!c) { this.leadFolded = false; this.leadInput.focus(); }
+      else if (gate && this.inputs?.[key]) this.inputs[key].focus();
+      else if (c.session) { this.reply = { task: tk.id, card: c.id, question: false }; this.answer.focus(); }
+    } else if (a === "status" && !gate && (c ? c.session : tk.lead?.session)) {
+      (this.asked ??= {})[key] = Date.now(); this.act(["send", tk.id, who, STATUS_ASK], `asked ${who} for status`, cx);
+    } else if (a === "open" && gate) { const l = gateLinks(gate.text)[0]; if (l) exec("open", [l.url]); }
+  }
+
+  // the reply input, with a way out
+  replyBox(t) {
+    return h_flex().w_full().gap(4).items_center()
+      .child(Input.new(this.answer).flex_1().min_w(0).h(28).px(6).rounded(5).border_1().border_color(t.accent).bg(t.background).text_size(12))
+      .child(this.btn(t, "reply:cancel", "Cancel", () => { this.reply = null; this.answer.set_value(""); }));
+  }
+
+  // on the selected card (or the selected lead strip), each button marks the letter of the key that presses it
+  keyOf(id) {
+    const part = this.selKey && id.startsWith(`${this.selKey}:`) ? id.slice(this.selKey.length + 1)
+      : this.selId === "@lead" && id.startsWith("lead:") ? id.slice(5) : null;
+    return { peek: "p", ok: "a", no: "d", status: "s", tell: "r", link0: "o" }[part] ?? null;
+  }
+
   btn(t, id, label, on, primary) {
-    return div().id(id).px(8).py(3).rounded(5).border_1().border_color(primary ? t.accent : t.border).bg(primary ? t.accent : t.raised)
+    const [before, mark, after, chip] = keyMark(label, this.keyOf(id)), ink = primary ? t.background : t.accent;
+    return h_flex().id(id).px(8).py(3).rounded(5).border_1().border_color(primary ? t.accent : t.border).bg(primary ? t.accent : t.raised)
       .text_color(primary ? t.background : t.foreground).text_size(11).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .on_click((_e, cx) => { cx.stop_propagation(); on(cx); cx.notify(); }).child(label);
+      .on_click((_e, cx) => { cx.stop_propagation(); on(cx); cx.notify(); })
+      .child(before).when(!!mark, (e) => e.child(div().text_color(ink).font_weight(800).underline().child(mark))).child(after)
+      .when(!!chip, (e) => e.child(div().ml(4).px(3).rounded(3).border_1().border_color(t.accent).text_color(t.accent).child(chip)));
   }
 
   card(t, tk, c) {
     const key = `${tk.id}/${c.id}`, why = this.why[key]?.text ?? "", g = c.gate, q = g?.kind === "question";
     const tag = c.col === "stalled" || c.col === "parked" ? COL_TEXT[c.col] : c.issue ?? (c.reason ? "new" : "");
-    const replying = this.reply?.task === tk.id && this.reply?.card === c.id;
+    const replying = c.id !== "lead" && this.reply?.task === tk.id && this.reply?.card === c.id, open = !!this.expanded?.[key], links = gateLinks(g?.text), long = !!g && headline(g.text) !== g.text.trim();
     const acts = [];
     if (c.terminal) acts.push(this.btn(t, `${key}:peek`, "Peek", () => run("terminal.peek", { terminal: c.terminal })));
     if (c.col === "queued") acts.push(this.btn(t, `${key}:start`, "Start now", (cx) => this.act(["card", "start", tk.id, c.id], `started ${c.id}`, cx)));
-    if (g && !q) { acts.push(this.btn(t, `${key}:ok`, "Approve", (cx) => this.act(["approve", tk.id, c.id, "--at", g.at], `approved ${c.id}`, cx), true));
-      acts.push(this.btn(t, `${key}:no`, "Decline", (cx) => this.act(["decline", tk.id, c.id, "--at", g.at], `declined ${c.id}`, cx))); }
-    if (c.session || q) acts.push(this.btn(t, `${key}:tell`, q ? "Answer" : "Tell", () => { this.reply = { task: tk.id, card: c.id, question: q }; this.answer.focus(); }, q));
-    return v_flex().id(key).w_full().flex_none().p(8).gap(4).rounded(7).border_1().border_color(c.col === "needs" || c.col === "stalled" ? t.accent : t.border).bg(t.raised)
-      .child(h_flex().w_full().gap(6).child(sans(12, t.foreground, c.title).font_semibold().flex_1().min_w(0).truncate()).when(!!tag, (e) => e.child(mono(10, t.dim, tag).flex_none())))
-      .when(!!g, (e) => e.child(sans(12, t.foreground, `${g.kind}: ${g.text}`).w_full()))
-      .when(!!why, (e) => e.child(sans(11, t.muted, why).w_full().max_h(44).overflow_hidden()))
-      .when(replying, (e) => e.child(Input.new(this.answer).w_full().h(28).px(6).rounded(5).border_1().border_color(t.accent).bg(t.background).text_size(12)))
-      .when(acts.length > 0, (e) => e.child(h_flex().w_full().flex_wrap().gap(4).children(acts)));
+    if (g && !q) { acts.push(this.btn(t, `${key}:ok`, "Approve", (cx) => this.decide(key, "approve", tk, c, g, cx), true));
+      acts.push(this.btn(t, `${key}:no`, "Decline", (cx) => this.decide(key, "decline", tk, c, g, cx))); }
+    if (c.session && !g) acts.push(this.btn(t, `${key}:status`, "Status", (cx) => { (this.asked ??= {})[key] = Date.now(); this.act(["send", tk.id, c.id, STATUS_ASK], `asked ${c.id} for status`, cx); }));
+    if (c.session && !g) acts.push(this.btn(t, `${key}:tell`, "Tell", () => { this.reply = { task: tk.id, card: c.id, question: false }; this.answer.focus(); }));
+    const box = g ? this.inputs?.[key] : null;
+    const picked = this.selKey === key;
+    return v_flex().id(key).w_full().flex_none().p(8).gap(4).rounded(7).border_1().border_color(picked ? t.foreground : c.col === "needs" || c.col === "stalled" ? t.accent : t.border).bg(picked ? t.selected : t.raised)
+      .child(sans(12, t.foreground, c.title).font_semibold().w_full().max_h(34).overflow_hidden())
+      .child(h_flex().w_full().gap(6).child(mono(10, t.dim, tag).flex_1().min_w(0).truncate()).when(c.col === "working", (e) => e.child(mono(10, t.dim, ago(c.created, Date.now())).flex_none())))
+      .when(!!g && !!lastAnswer(c), (e) => e.child(sans(11, t.dim, lastAnswer(c)).w_full().truncate()))
+      .when(!!g, (e) => e.child(sans(12, t.foreground, `${g.kind}: ${open ? g.text : headline(g.text)}`).w_full()))
+      .children((g ? gateCommands(g.text) : []).map((cmd, i) => h_flex().id(`${key}:cmd${i}`).w_full().gap(4).items_center().p(4).rounded(5).bg(t.background)
+        .child(mono(10, t.foreground, cmd).flex_1().min_w(0).truncate())
+        .child(this.btn(t, `${key}:copy${i}`, "Copy", () => { exec("sh", ["-c", 'printf %s "$1" | pbcopy', "sh", cmd]); this.flash = "command copied"; }))
+        .child(this.btn(t, `${key}:run${i}`, "Run it", (cx) => q
+          ? this.act(["answer", tk.id, c.id, `Yes, run it yourself: ${cmd}`], `${c.id} will run it`, cx)
+          : this.act(["approve", tk.id, c.id, "--at", g.at, `Run it yourself: ${cmd}`], `${c.id} will run it`, cx)))))
+      .when(links.length > 0, (e) => e.child(h_flex().w_full().flex_wrap().gap(4).children(links.map((l, i) =>
+        this.btn(t, `${key}:link${i}`, `${/\.(mp4|mov|webm)$/i.test(l.url) ? "▶ " : "↗ "}${l.label.length > 26 ? `${l.label.slice(0, 25)}…` : l.label}`, () => exec("open", [l.url]))))))
+      .when(long, (e) => e.child(div().id(`${key}:more`).text_size(11).text_color(t.accent).cursor_pointer()
+        .on_click((_e, cx) => { cx.stop_propagation(); (this.expanded ??= {})[key] = !open; cx.notify(); }).child(open ? "Less" : "Details")))
+      // after Status, the card shows the session's last message in full instead of one line
+      .when(!g && !!this.asked?.[key] && !!this.why[key]?.full, (e) => e.child(v_flex().w_full().gap(2)
+        .child(h_flex().w_full().child(sans(11, t.working, "Last message").flex_1()).child(div().id(`${key}:hide`).text_size(11).text_color(t.accent).cursor_pointer()
+          .on_click((_e, cx) => { cx.stop_propagation(); delete this.asked[key]; cx.notify(); }).child("Hide")))
+        .child(sans(11, t.foreground, this.why[key].full).w_full().max_h(84).overflow_hidden())))
+      .when(!g && !this.asked?.[key] && !!why, (e) => e.child(h_flex().w_full().gap(4).child(sans(11, c.col === "working" ? t.working : t.dim, c.col === "working" ? "Now" : "Last").flex_none()).child(sans(11, t.muted, why).flex_1().min_w(0).truncate())))
+      .when(replying, (e) => e.child(this.replyBox(t)))
+      .when(acts.length > 0, (e) => e.child(h_flex().w_full().flex_wrap().gap(4).children(acts)))
+      .when(!!box, (e) => e.child(Input.new(box).w_full().h(28).px(6).rounded(5).border_1().border_color(t.accent).bg(t.background).text_size(12)));
   }
 
   render() {
+    if (this.opener) return div();
+    const ask = shared(FOCUS_KEY);
+    if (ask && ask !== this.focusSeen && Date.now() - ask < 3000) { this.focusSeen = ask; this.h.focus(); } // a fresh ask only: a board restored at start takes nothing
     const t = theme(), tk = this.tasks.find((x) => x.id === this.sel), terms = this.terms();
-    const list = v_flex().w(240).flex_none().h_full().border_r(1).border_color(t.border).bg(t.chrome)
-      .child(sans(13, t.foreground, "Tasks").font_semibold().px(12).pt(10).pb(6))
-      .child(div().px(10).pb(8).child(Input.new(this.newTask).w_full().h(30).px(8).rounded(6).border_1().border_color(t.border).bg(t.background).text_size(12)))
+    const folded = !!this.folded, fold = this.btn(t, "fold", folded ? "»" : "«", () => { this.folded = !folded; });
+    const list = v_flex().w(folded ? 44 : 240).flex_none().h_full().border_r(1).border_color(t.border).bg(t.chrome)
+      .child(folded ? div().p(8).child(fold) : h_flex().w_full().gap(6).items_center().px(12).pt(10).pb(6)
+        .child(sans(13, t.foreground, "Tasks").font_semibold().flex_1())
+        .child(this.btn(t, "next", "Next lead", (cx) => this.findNext(cx))).child(fold))
+      .when(!folded, (e) => e.child(div().px(10).pb(8).child(Input.new(this.newTask).w_full().h(30).px(8).rounded(6).border_1().border_color(t.border).bg(t.background).text_size(12))))
+      .when(!folded && !!this.next, (e) => e.child(this.nextList(t)))
       .child(v_flex().id("tasks").w_full().flex_1().min_h(0).overflow_y_scrollbar().children(this.tasks.map((x) => {
         const badge = taskBadge(Object.values(this.groups(x)).flat().map((c) => c.col)), dot = { needs: t.accent, stalled: t.blocked, working: t.working }[badge] ?? t.dim;
-        return h_flex().id(`task:${x.id}`).w_full().px(12).py(7).gap(8).items_center().cursor_pointer().when(x.id === this.sel, (e) => e.bg(t.selected))
-          .on_click((_e, cx) => { this.sel = x.id; this.reply = null; cx.notify(); })
-          .child(div().size(8).flex_none().rounded(4).bg(dot)).child(sans(12, t.foreground, x.line).flex_1().min_w(0).truncate());
+        return h_flex().id(`task:${x.id}`).w_full().px(folded ? 18 : 12).py(7).gap(8).items_center().cursor_pointer().when(x.id === this.sel, (e) => e.bg(t.selected))
+          .on_click((_e, cx) => { this.pickTask(x.id); cx.notify(); })
+          .child(div().size(8).flex_none().rounded(4).bg(dot)).when(!folded, (e) => e.child(sans(12, t.foreground, x.line).flex_1().min_w(0).truncate()));
       })))
-      .when(!!(this.flash || this.err), (e) => e.child(sans(11, this.err ? t.blocked : t.working, this.err || this.flash).px(12).py(6)));
-    if (!tk) return h_flex().size_full().bg(t.background).text_color(t.foreground).child(list).child(div().p(20).child(sans(13, t.muted, this.err || "No open task. Type one on the left.")));
+      .when(!folded, (e) => e.child(sans(10, t.dim, this.help
+        ? "j k ↑↓ cards · h l ←→ columns · 0 lead · [ ] tasks · ⏎/p peek · a approve · d decline · r reply · s status · o open link · n new task · N next lead · f fold · R recheck MCP · esc leave a box · ? hide"
+        : "? keys").px(12).py(4)))
+      .when(!folded && !!(this.flash || this.err), (e) => e.child(sans(11, this.err ? t.blocked : t.working, this.err || this.flash).px(12).py(6)));
+    if (!tk) return this.keys(h_flex().size_full().bg(t.background).text_color(t.foreground).child(list).child(div().p(20).child(sans(13, t.muted, this.err || "No open task. Type one on the left."))));
     const g = this.groups(tk), lead = terms[tk.lead?.terminal], leadWhy = this.why[`${tk.id}/lead`]?.text ?? "";
     const header = v_flex().w_full().flex_none().px(14).py(10).gap(6).border_b(1).border_color(t.border)
       .child(h_flex().w_full().gap(8).items_center().child(sans(15, t.foreground, tk.line).font_semibold().flex_1().min_w(0).truncate())
         .child(this.btn(t, "stop", "Stop task", (cx) => this.act(["stop", tk.id], `stopped ${tk.id}`, cx))))
-      .child(sans(12, t.muted, tk.finish ? `Finish: ${tk.finish}` : "Finish line: the lead proposes one"))
-      .child(h_flex().w_full().gap(8).items_center().p(6).rounded(6).border_1().border_color(t.working)
-        .child(mono(11, t.working, `Lead · ${lead?.state === "live" ? lead.status ?? "no status: a prompt may be waiting, Peek" : "gone"}`).flex_none())
-        .child(sans(11, t.muted, leadWhy).flex_1().min_w(0).truncate())
-        .when(!!tk.lead?.terminal, (e) => e.child(this.btn(t, "lead:peek", "Peek", () => run("terminal.peek", { terminal: tk.lead.terminal }))))
-        .child(this.btn(t, "lead:tell", "Tell", () => { this.reply = { task: tk.id, card: "lead", question: tk.lead?.gate?.kind === "question" }; this.answer.focus(); })))
-      .when(this.reply?.card === "lead", (e) => e.child(Input.new(this.answer).w_full().h(28).px(6).rounded(5).border_1().border_color(t.accent).bg(t.background).text_size(12)));
+      .child(this.finishLine(t, tk))
+      .when(!!this.mcp?.[tk.cwd]?.problems?.length, (e) => e.child(h_flex().w_full().gap(6).items_center()
+        .child(mono(10, t.blocked, "MCP down").flex_none())
+        .child(sans(11, t.foreground, this.mcp[tk.cwd].problems.map((p) => `${p.name}: ${p.why}`).join(" · ")).flex_1().min_w(0).truncate())
+        .child(this.btn(t, "mcp:recheck", this.mcp[tk.cwd].busy ? "Checking…" : "Recheck", (cx) => {
+          if (this.mcp[tk.cwd].busy) return;
+          this.mcp[tk.cwd].at = 0; this.readMcp(cx);
+        }))))
+      .child(this.leadStrip(t, tk, lead, leadWhy));
+    this.selKey = this.selId && this.selId !== "@lead" ? `${tk.id}/${this.selId}` : null;
     const cols = h_flex().w_full().flex_1().min_h(0).gap(8).p(10).items_start().children(COLUMNS.map(([k, label]) =>
       v_flex().id(`col:${k}`).flex_1().min_w(150).h_full().gap(6)
         .child(sans(11, k === "needs" && g[k].length ? t.accent : t.dim, `${label} ${g[k].length || ""}`).font_semibold())
         .child(v_flex().id(`col-body:${k}`).w_full().flex_1().min_h(0).gap(6).overflow_y_scrollbar().children(g[k].map((c) => this.card(t, tk, c))))));
-    return h_flex().size_full().bg(t.background).text_color(t.foreground).child(list).child(v_flex().flex_1().min_w(0).h_full().child(header).child(cols));
+    return this.keys(h_flex().size_full().bg(t.background).text_color(t.foreground).child(list).child(v_flex().flex_1().min_w(0).h_full().child(header).child(cols)));
   }
 }

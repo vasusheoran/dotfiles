@@ -9,10 +9,11 @@ export function column(c, { term, pr } = {}) {
   if (c.gate) return "needs";
   if (c.state === "done") return "done";
   if (c.state === "parked") return "parked";
-  if (pr === "MERGED") return "done";
   if (c.state === "queued" || (!c.terminal && !c.session)) return "queued";
   const alive = term && term.state === "live";
   if (alive && term.status === "blocked") return "needs";
+  // a merged PR finishes the card only once its session stops working: a card can land one PR and start the next
+  if (pr === "MERGED" && !(alive && term.status === "working")) return "done";
   if (alive && term.status === "working") return "working";
   if (c.pr && pr === "OPEN") return "review";
   return "stalled";
@@ -74,3 +75,210 @@ export const COL_TEXT = { needs: "needs you", stalled: "stalled", parked: "parke
 // the board's one line reaches the lead only between turns: typed into a prompt it could pick that prompt's answer.
 // A lead whose terminal is gone takes it too: `task send` resumes the session.
 export function leadCanTake(term) { return !term || term.state !== "live" || term.status === "idle" || term.status === "done"; }
+
+// The toggle key: open the Tasks tab, switch to it, or from it go back to where you were.
+export function toggleTab({ spaces, panes, focused, from, mod }) {
+  const tab = panes.find((p) => p.mod === mod)?.tab;
+  const space = tab && spaces.find((s) => s.tabs.some((t) => t.id === tab));
+  const go = (s, t) => [...(s !== focused?.space ? [["space.select", { id: s }]] : []), ["tab.select", { id: t }]];
+  if (space && focused?.tab === tab) {
+    const back = from && spaces.find((s) => s.id === from.space && s.tabs.some((t) => t.id === from.tab));
+    return { steps: back ? go(back.id, from.tab) : [], from };
+  }
+  const here = focused ? at(focused) : from;
+  return { steps: space ? go(space.id, tab) : [["tab.new", { mod, name: "Tasks" }]], from: here };
+}
+const at = (f) => ({ space: f.space, tab: f.tab });
+
+// the newest step in a Claude Code JSONL tail: its words, else the tool it is running and what for
+export function lastActivity(text) {
+  const lines = String(text ?? "").split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    let o; try { o = JSON.parse(lines[i]); } catch { continue; }
+    if (o?.type !== "assistant") continue;
+    const parts = o.message?.content ?? [];
+    const words = parts.filter((p) => p?.type === "text" && p.text?.trim()).map((p) => p.text).join(" ");
+    if (words) return words;
+    const tool = parts.filter((p) => p?.type === "tool_use").pop();
+    if (tool) {
+      const a = tool.input ?? {}, name = String(tool.name).split("__").pop(), what = a.description ?? a.command ?? a.file_path ?? a.pattern ?? a.prompt ?? a.url ?? "";
+      return what ? `${name}: ${what}` : name;
+    }
+  }
+  return null;
+}
+
+// leads that run with no pane show nowhere in the sidebar; each gets a tab once (asked: terminals already sent)
+export function leadsToKeep(tasks, terms, panes, asked) {
+  return tasks.map((t) => ({ task: t.id, terminal: t.lead?.terminal })).filter(({ terminal }) =>
+    terminal && terms[terminal]?.state === "live" && !panes.some((p) => p.terminal === terminal) && !asked.has(terminal));
+}
+
+export function ago(iso, now) {
+  if (!iso) return "";
+  const m = Math.floor((now - Date.parse(iso)) / 60000);
+  return m < 1 ? "<1m" : m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`;
+}
+
+// links in a gate's text, in order, once each: markdown links, URLs, absolute file paths, owner/repo#N
+const LINK = /\[([^\]]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s)'"<>]+)|(?<![\w/])(\/(?:[\w.@-]+\/)+[\w.@-]+\.[A-Za-z0-9]+)|\b([\w.-]+\/[\w.-]+)#(\d+)\b/g;
+const trim = (u) => u.replace(/[.,;:]+$/, "");
+function linkLabel(url) {
+  const gh = url.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/(?:issues|pull)\/(\d+)(#issuecomment)?/);
+  if (gh) return `${gh[1]}#${gh[2]}${gh[3] ? " comment" : ""}`;
+  return url.replace(/[?#].*$/, "").replace(/\/$/, "").split("/").pop() || url;
+}
+export function gateLinks(text) {
+  const out = [], seen = new Set();
+  for (const m of String(text ?? "").matchAll(LINK)) {
+    const l = m[1] ? { label: m[1], url: m[2] } : m[3] || m[4] ? { label: null, url: trim(m[3] ?? m[4]) }
+      : { label: `${m[5]}#${m[6]}`, url: `https://github.com/${m[5]}/issues/${m[6]}` };
+    if (seen.has(l.url)) continue;
+    seen.add(l.url); out.push({ label: l.label ?? linkLabel(l.url), url: l.url });
+  }
+  return out;
+}
+
+// a gate's first sentence with its links taken out: what the card asks, in one line
+export function headline(text) {
+  const plain = String(text ?? "").replace(LINK, (m, label) => label ?? "").replace(/\s+/g, " ").replace(/\s+([.,;:?!])/g, "$1").trim();
+  return plain.match(/^.*?[.?!](?=\s|$)/)?.[0] ?? plain;
+}
+
+// open gates keyed "<task>/<card>" with the gate's `at`: the ones that are new or replaced since the last look
+export function newlyWaiting(prev, now) {
+  if (!prev) return [];
+  return Object.keys(now).filter((k) => prev[k] !== now[k]);
+}
+
+// what to lead next, from the Zaksha board's items: open epics, and Ready P0/P1 cards; none an open task already names.
+// subs (epicSubs) keys each epic's sub-issues by repo#N; with it, an epic counts only when one of its cards is Ready or In progress.
+const STATUS_RANK = { "In progress": 0, Ready: 1, "Needs answer": 2 };
+const prio = (p) => (/^P\d$/.test(p ?? "") ? Number(p[1]) : 9);
+const keyOf = (c) => `${c.repository}#${c.number}`;
+const isEpic = (i) => /^Epic \d+:/.test(i.content?.title ?? "");
+const named = (tasks, c) => tasks.some((t) => t.line.includes(keyOf(c)) || t.line.includes(c.url));
+const rank = (i) => (isEpic(i) ? 1 : prio(i.priority) === 0 ? 0 : 2);
+const COUNT_ORDER = ["Ready", "In progress", "Blocked", "Backlog", "Needs answer"];
+function tally(items, list) {
+  const status = Object.fromEntries(items.filter((i) => i.content?.number).map((i) => [keyOf(i.content), i.status]));
+  const open = list.filter((x) => !x.closed).map((x) => status[x.key] ?? "not on board");
+  const n = (s) => open.filter((x) => x === s).length;
+  const words = [...COUNT_ORDER, "not on board"].filter(n).map((s) => `${n(s)} ${s.toLowerCase()}`).join(" · ");
+  return { open, words, live: n("Ready") + n("In progress") };
+}
+export function nextLeads(items, tasks, subs = null, max = 10) {
+  return items.filter((i) => i.content?.number && i.status in STATUS_RANK && !named(tasks, i.content)
+      && (isEpic(i) ? !subs?.[keyOf(i.content)] || tally(items, subs[keyOf(i.content)]).live > 0 : i.status === "Ready" && prio(i.priority) <= 1))
+    // P0 cards, then epics (by status, then priority), then the other cards
+    .sort((a, b) => rank(a) - rank(b) || STATUS_RANK[a.status] - STATUS_RANK[b.status] || prio(a.priority) - prio(b.priority))
+    .slice(0, max)
+    .map((i) => {
+      const list = isEpic(i) ? subs?.[keyOf(i.content)] : null, t = list ? tally(items, list) : null;
+      const counts = t ? COUNT_ORDER.slice(0, 2).map((s) => [t.open.filter((x) => x === s).length, s]).filter(([n]) => n).map(([n, s]) => `${n} ${s.toLowerCase()}`).join(" · ") : "";
+      return { number: i.content.number, title: i.content.title, status: i.status, priority: i.priority ?? "", counts,
+        line: `${i.content.title} (${i.content.repository}#${i.content.number})` };
+    });
+}
+
+// open epics with nothing to lead (every card closed, only blocked or backlog cards left, or the epic parked), and why
+export function stuckEpics(items, tasks, subs) {
+  return items.filter((i) => isEpic(i) && i.status && i.status !== "Done" && !named(tasks, i.content) && subs?.[keyOf(i.content)])
+    .map((i) => ({ i, list: subs[keyOf(i.content)] }))
+    .filter(({ i, list }) => !(i.status in STATUS_RANK) || tally(items, list).live === 0)
+    .map(({ i, list }) => {
+      const t = tally(items, list);
+      const why = !t.open.length ? `all ${list.length} cards closed`
+        : !(i.status in STATUS_RANK) ? `epic in ${i.status}${t.words ? ` · ${t.words}` : ""}`
+        : t.open.length === 1 ? `1 card left, ${t.open[0]}` : t.words;
+      return { number: i.content.number, title: i.content.title, why, line: `${i.content.title} (${keyOf(i.content)})` };
+    });
+}
+
+// the epics GitHub search returned, each with its sub-issues keyed by repo#N
+export function epicSubs(json, repo) {
+  const out = {};
+  for (const e of json?.data?.search?.nodes ?? []) {
+    if (!/^Epic \d+:/.test(e?.title ?? "")) continue;
+    out[`${repo}#${e.number}`] = (e.subIssues?.nodes ?? []).map((x) => ({ key: `${x.repository.nameWithOwner}#${x.number}`, closed: x.state === "CLOSED" }));
+  }
+  return out;
+}
+
+// the lead strip's word for its terminal: Herdr's "done" means a finished turn, not a finished task
+export function leadState(term) {
+  if (term?.state !== "live") return "not running: Tell resumes it";
+  return { working: "working", done: "waiting on its cards", idle: "waiting on its cards", blocked: "stuck at a prompt: Peek" }[term.status]
+    ?? "no status: a prompt may be waiting, Peek";
+}
+
+// the owner's last decision on a card, in one line
+export function lastAnswer(card) {
+  const d = card?.decisions?.at(-1); if (!d) return "";
+  const m = String(d.answer).match(/^(approved|declined)(?:: (.*))?$/);
+  if (!m) return `You answered: ${d.answer}`;
+  return `You ${m[1]} the last ${d.kind}${m[2] ? `: ${m[2]}` : ""}`;
+}
+
+// `claude mcp list` lines ("name: command - ✔ Connected"): the servers that are not fully up, and what to do
+export function mcpProblems(text) {
+  const out = [];
+  for (const line of String(text ?? "").split("\n")) {
+    const m = line.match(/^([\w.-]+): .* - (✔|!|✗) (.*)$/);
+    if (!m || m[2] === "✔") continue;
+    const why = /aws login/.test(m[3]) ? "session expired: run aws login" : m[3].replace(/^Connected · /, "").split(" — ")[0].trim().toLowerCase();
+    out.push({ name: m[1], why });
+  }
+  return out;
+}
+
+// commands a gate asks for, in order, once each: `code spans` with a space in them, and what follows "Run:" up to "(", ". " or the end
+export function gateCommands(text) {
+  const out = [], s = String(text ?? "");
+  for (const m of s.matchAll(/`([^`]+)`|\bRun: (.+?)(?= \(|\. |\.?$)/gm)) {
+    const c = (m[1] ?? m[2]).trim();
+    if (/^[a-z][\w.-]*\s+\S/.test(c) && !out.includes(c)) out.push(c);
+  }
+  return out;
+}
+
+// a message to read in full: its lines kept, link targets and markdown marks dropped, blank lines folded, at most 600 characters
+export function fullText(text) {
+  return String(text ?? "").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\*\*|`/g, "")
+    .split("\n").map((l) => l.trimEnd()).filter((l) => l.trim() && !/^\s*\|?[\s:|-]+\|[\s:|-]*$/.test(l))
+    .map((l) => (/^\s*\|.*\|\s*$/.test(l) ? l.trim().slice(1, -1).split("|").map((c) => c.trim()).join(" · ") : l))
+    .join("\n").slice(0, 600);
+}
+
+// the board's keys; the bare-key ones act only while no text box has the keyboard
+const KEYS = { j: "down", down: "down", k: "up", up: "up", h: "left", left: "left", l: "right", right: "right",
+  "]": "next-task", "[": "prev-task", enter: "peek", p: "peek", a: "approve", d: "decline", r: "reply", s: "status",
+  o: "open", n: "new", "shift-n": "next-lead", 0: "lead", f: "fold", "shift-r": "recheck", "shift-/": "help", "?": "help", escape: "escape" };
+export const keyAction = (keystroke) => KEYS[keystroke] ?? null;
+
+// the selected card as {col, row} over the columns' card counts; col -1 is the lead strip
+export function moveSel(counts, cur, dir) {
+  const filled = counts.map((n, i) => (n > 0 ? i : -1)).filter((i) => i >= 0);
+  if (!cur) return counts[2] > 0 ? { col: 2, row: 0 } : filled.length ? { col: filled[0], row: 0 } : { col: -1, row: 0 };
+  if (cur.col === -1) return dir === "down" && filled.length ? { col: filled[0], row: 0 } : cur;
+  if (!counts[cur.col]) return moveSel(counts, null, dir);
+  const row = Math.min(cur.row, counts[cur.col] - 1);
+  if (dir === "down") return { col: cur.col, row: Math.min(row + 1, counts[cur.col] - 1) };
+  if (dir === "up") return row === 0 ? { col: -1, row: 0 } : { col: cur.col, row: row - 1 };
+  const next = dir === "right" ? filled.find((i) => i > cur.col) : [...filled].reverse().find((i) => i < cur.col);
+  return next === undefined ? { col: cur.col, row } : { col: next, row: Math.min(row, counts[next] - 1) };
+}
+
+// where the card with this id sits now, as {col, row} over each column's card ids; null when it is gone
+export function findSel(ids, id) {
+  if (!id) return null;
+  for (let col = 0; col < ids.length; col++) { const row = ids[col].indexOf(id); if (row >= 0) return { col, row }; }
+  return null;
+}
+
+// a button label split as [before, the key's letter, after, key shown apart]: the letter is marked, or the key is added
+export function keyMark(label, key) {
+  const i = key ? label.toLowerCase().indexOf(key.toLowerCase()) : -1;
+  if (!key) return [label, "", "", ""];
+  return i < 0 ? [label, "", "", key] : [label.slice(0, i), label[i], label.slice(i + 1), ""];
+}
