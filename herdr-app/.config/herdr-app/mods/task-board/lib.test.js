@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, landGates } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -424,4 +424,94 @@ test("closedTasks uses the close time task.sh records, keeps stopped tasks, and 
   const s = { id: "s", line: "S", state: "stopped", lead: { decisions: [] }, cards: [], created: "2026-11-30T17:00:00Z" };
   const n = { id: "n", line: "N", state: "closed", lead: {}, cards: [] };
   assert.deepEqual(closedTasks([a, s, n]).map((t) => [t.id, t.closedAt]), [["s", "2026-11-30T17:00:00Z"], ["a", "2026-11-30T15:53:00Z"], ["n", ""]]);
+});
+
+// Ready to land (kuchbhi#1429): owner-only landing asks, from `work ask open --kind <landing kind>`
+const H = "a".repeat(40), H2 = "b".repeat(40);
+const ask = (o = {}) => ({ id: "a-1", title: "Land the hook fix", why_you: "It changes a hook.", ts: "2026-12-01T08:00:00Z", state: "waiting", after_landing: [],
+  prs: [{ id: "a-1", repo: "o/r", pr: 7, head: H, key: null, progress: null, reason: null }], ...o });
+const view = (o = {}) => ({ state: "OPEN", headRefOid: H, statusCheckRollup: [{ conclusion: "SUCCESS" }], ...o });
+
+test("checks pass the way the landing hook judges them: success, skipped or neutral, or no checks at all", () => {
+  assert.equal(checksPass([]), true);
+  assert.equal(checksPass([{ conclusion: "SUCCESS" }, { conclusion: "SKIPPED" }, { state: "NEUTRAL" }, { state: "success" }]), true);
+  assert.equal(checksPass([{ conclusion: "SUCCESS" }, { conclusion: null, status: "IN_PROGRESS" }]), false, "a running check is not a pass");
+  assert.equal(checksPass([{ conclusion: "FAILURE" }]), false);
+  assert.equal(checksPass(undefined), false, "an unread check list is not a pass");
+});
+
+test("a waiting ask whose PR is open at the asked head with green checks can be landed", () => {
+  const v = landView(ask(), { "o/r#7": view() });
+  assert.equal(v.landable, true);
+  assert.deepEqual(v.prs.map((p) => [p.ref, p.status, p.url]), [["o/r#7", "ready", "https://github.com/o/r/pull/7"]]);
+});
+
+test("a PR that is closed, red, still running or not read yet blocks Land and says why", () => {
+  for (const [vw, status, why] of [
+    [view({ state: "CLOSED" }), "closed", /closed/],
+    [view({ statusCheckRollup: [{ conclusion: "FAILURE" }] }), "red", /checks/],
+    [view({ statusCheckRollup: [{ conclusion: null, status: "QUEUED" }] }), "running", /running/],
+    [undefined, "reading", /reading/],
+  ]) {
+    const v = landView(ask(), { "o/r#7": vw });
+    assert.equal(v.landable, false, status); assert.equal(v.prs[0].status, status); assert.match(v.prs[0].why, why);
+  }
+});
+
+test("new commits since the ask block Land: the ask records the head it approved, so the lead has to ask again", () => {
+  const v = landView(ask(), { "o/r#7": view({ headRefOid: H2 }) });
+  assert.equal(v.landable, false); assert.equal(v.prs[0].status, "moved"); assert.match(v.prs[0].why, /ask again/);
+});
+
+test("a pending status check reads as running, not red", () => {
+  const v = landView(ask(), { "o/r#7": view({ statusCheckRollup: [{ state: "PENDING" }] }) });
+  assert.equal(v.prs[0].status, "running");
+});
+
+test("an ask the lead answered for the owner cannot land: the hook needs the owner's answer", () => {
+  const a = ask({ state: "approved", prs: [{ id: "a-1", repo: "o/r", pr: 7, head: H, key: "a", by: "lead", progress: null }] });
+  const v = landView(a, { "o/r#7": view() });
+  assert.equal(v.landable, false); assert.equal(v.prs[0].status, "not-yours"); assert.match(v.prs[0].why, /owner/);
+});
+
+test("landing gates on cards (kind pr or hooks) join Ready to land; other gates stay in Needs you only", () => {
+  const tasks = [{ id: "t1", line: "Epic 18", cards: [
+    { id: "c4", title: "Fuzz step", gate: { kind: "pr", text: "Land PR #1431 on main? See https://github.com/o/r/pull/1431", at: "x#1" } },
+    { id: "c5", title: "Hook", gate: { kind: "hooks", text: "Land the hook change?", at: "x#2" } },
+    { id: "c6", title: "Q", gate: { kind: "question", text: "Rerun?", at: "x#3" } },
+    { id: "c7", title: "Idle", gate: null }] }];
+  assert.deepEqual(landGates(tasks).map((g) => [g.task, g.card, g.headline, g.links.map((l) => l.url)]),
+    [["t1", "c4", "Land PR #1431 on main?", ["https://github.com/o/r/pull/1431"]], ["t1", "c5", "Land the hook change?", []]]);
+});
+
+test("in a batch, landed and held PRs are skipped, a failed one can be tried again, and the steps keep the batch's order", () => {
+  const a = ask({ state: "approved", prs: [
+    { id: "a-1", repo: "o/r", pr: 7, head: H, key: "a", progress: "landed" },
+    { id: "a-2", repo: "o/r", pr: 8, head: H, key: "b", progress: null },
+    { id: "a-3", repo: "o/r", pr: 9, head: H, key: "a", progress: "failed", reason: "checks were red" },
+    { id: "a-4", repo: "x/y", pr: 3, head: H, key: "a", progress: null }] });
+  const v = landView(a, { "o/r#7": view({ state: "MERGED" }), "o/r#8": view(), "o/r#9": view(), "x/y#3": view() });
+  assert.deepEqual(v.prs.map((p) => p.status), ["landed", "held", "failed", "ready"]);
+  assert.equal(v.landable, true);
+  assert.deepEqual(landSteps(a, { "o/r#7": view({ state: "MERGED" }) }).map((s) => `${s.repo}#${s.pr}`), ["o/r#9", "x/y#3"]);
+});
+
+test("a PR GitHub shows merged counts as landed even before the ask records it", () => {
+  const v = landView(ask(), { "o/r#7": view({ state: "MERGED" }) });
+  assert.equal(v.prs[0].status, "landed"); assert.equal(v.landable, false);
+  assert.deepEqual(landSteps(ask(), { "o/r#7": view({ state: "MERGED" }) }), []);
+});
+
+test("the board asks the landing hook itself, with the exact command it will run", () => {
+  const input = JSON.parse(hookInput("o/r", 7, H, "/Users/x"));
+  assert.equal(input.tool_name, "Bash"); assert.equal(input.cwd, "/Users/x");
+  assert.equal(input.tool_input.command, `gh pr merge 7 --squash --match-head-commit ${H} -R o/r --delete-branch`);
+  assert.deepEqual(hookVerdict(JSON.stringify({ hookSpecificOutput: { permissionDecision: "allow", permissionDecisionReason: "ok" } })), { ok: true, why: "ok" });
+  assert.deepEqual(hookVerdict(JSON.stringify({ hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: "merge-green: refused: checks are red" } })), { ok: false, why: "refused: checks are red" });
+  assert.equal(hookVerdict("").ok, false, "no verdict is no landing");
+  assert.equal(hookVerdict("not json").ok, false);
+});
+
+test("shift-L lands the top ready card", () => {
+  assert.equal(keyAction("shift-l"), "land");
 });
