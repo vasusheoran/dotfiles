@@ -111,9 +111,12 @@ test("a card the lead set back to queued is queued, even with an old session", (
 
 test("the lead is woken only when it is idle or done, never on a prompt or mid-turn", async () => {
   const { leadCanTake } = await import("./lib.js");
-  assert.equal(leadCanTake("idle"), true);
-  assert.equal(leadCanTake("done"), true);
-  assert.equal(leadCanTake("blocked"), false);
-  assert.equal(leadCanTake("working"), false);
-  assert.equal(leadCanTake(undefined), false);
+  const live = (status) => ({ state: "live", status });
+  assert.equal(leadCanTake(live("idle")), true);
+  assert.equal(leadCanTake(live("done")), true);
+  assert.equal(leadCanTake(live("blocked")), false);
+  assert.equal(leadCanTake(live("working")), false);
+  assert.equal(leadCanTake({ state: "live", status: null }), false);
+  assert.equal(leadCanTake(undefined), true); // gone: `task send` resumes it
+  assert.equal(leadCanTake({ state: "exited", status: null }), true);
 });

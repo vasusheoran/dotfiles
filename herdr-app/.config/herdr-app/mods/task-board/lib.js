@@ -71,5 +71,6 @@ export function cliArgv(args) { return ["work", ["task", ...args]]; }
 
 export const COL_TEXT = { needs: "needs you", stalled: "stalled", parked: "parked", working: "working", review: "in review", queued: "queued", done: "done" };
 
-// the board's one line reaches the lead only between turns: typed into a prompt it could pick that prompt's answer
-export function leadCanTake(status) { return status === "idle" || status === "done"; }
+// the board's one line reaches the lead only between turns: typed into a prompt it could pick that prompt's answer.
+// A lead whose terminal is gone takes it too: `task send` resumes the session.
+export function leadCanTake(term) { return !term || term.state !== "live" || term.status === "idle" || term.status === "done"; }

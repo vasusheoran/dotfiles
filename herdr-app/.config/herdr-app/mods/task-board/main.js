@@ -68,7 +68,7 @@ export default class TaskBoard extends View {
       for (const w of wakes(this.prev[t.id] ?? null, now)) (this.pending[t.id] ??= {})[w.id] = w.col;
       this.prev[t.id] = now;
       const p = this.pending[t.id], lead = terms[t.lead?.terminal];
-      if (!p || !Object.keys(p).length || !leadCanTake(lead?.status)) continue;
+      if (!p || !Object.keys(p).length || !leadCanTake(lead)) continue;
       const text = "Board: " + Object.entries(p).map(([id, col]) => `${id} (${t.cards.find((c) => c.id === id)?.title ?? id}) is ${col}`).join("; ") + ".";
       this.pending[t.id] = {};
       task(["send", t.id, "lead", text]).then((r) => { if (r?.code !== 0) this.pending[t.id] = { ...p, ...this.pending[t.id] }; }); // kept for the next poll
