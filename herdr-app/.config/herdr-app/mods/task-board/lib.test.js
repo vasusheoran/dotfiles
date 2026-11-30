@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -119,4 +119,30 @@ test("the lead is woken only when it is idle or done, never on a prompt or mid-t
   assert.equal(leadCanTake({ state: "live", status: null }), false);
   assert.equal(leadCanTake(undefined), true); // gone: `task send` resumes it
   assert.equal(leadCanTake({ state: "exited", status: null }), true);
+});
+
+const sp = (id, tabs) => ({ id, tabs: tabs.map((t) => ({ id: t })) });
+const at = (space, tab) => ({ space, tab });
+const boardPane = (tab) => ({ pane: "p-b", terminal: null, mod: "task-board", tab });
+
+test("the key opens a Tasks tab in this space when there is none", () => {
+  const r = toggleTab({ spaces: [sp("s1", ["a"])], panes: [], focused: at("s1", "a"), from: null, mod: "task-board" });
+  assert.deepEqual(r.steps, [["tab.new", { mod: "task-board", name: "Tasks" }]]);
+  assert.deepEqual(r.from, at("s1", "a"));
+});
+
+test("the key switches to the existing Tasks tab, even in another space", () => {
+  const r = toggleTab({ spaces: [sp("s1", ["a"]), sp("s2", ["b"])], panes: [boardPane("b")], focused: at("s1", "a"), from: null, mod: "task-board" });
+  assert.deepEqual(r.steps, [["space.select", { id: "s2" }], ["tab.select", { id: "b" }]]);
+  assert.deepEqual(r.from, at("s1", "a"));
+});
+
+test("on the Tasks tab, the key goes back to the tab you came from", () => {
+  const r = toggleTab({ spaces: [sp("s1", ["a", "b"])], panes: [boardPane("b")], focused: at("s1", "b"), from: at("s1", "a"), mod: "task-board" });
+  assert.deepEqual(r.steps, [["tab.select", { id: "a" }]]);
+});
+
+test("on the Tasks tab with nowhere to go back to, the key does nothing", () => {
+  const r = toggleTab({ spaces: [sp("s1", ["b"])], panes: [boardPane("b")], focused: at("s1", "b"), from: at("s1", "gone"), mod: "task-board" });
+  assert.deepEqual(r.steps, []);
 });

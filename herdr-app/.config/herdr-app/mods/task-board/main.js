@@ -2,23 +2,29 @@
 // Queued / Working / Needs you / In review / Done. A card's column comes from facts (lib.js column), never from an agent's report.
 // Reads `work task ls` every 4s, each linked PR's state at most every 60s, each card's last Claude message at most every 20s.
 // Writes only through `work task …`. When a card turns done or stalled, it sends the task's lead one line (not while the lead is working).
-// Opened as a tab: keys.json binds tab.new {mod: "task-board"}. The zaksha-board mod is separate and untouched.
+// Opened as a tab. The toggle key opens this mod as a tiny overlay that only switches tabs (toggleTab), then closes. The zaksha-board mod is separate and untouched.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { exec, run, terminals, spaces, theme, home, props, closeOverlay } from "herdr";
-
-// Peek opens over the tab, so the board overlay steps aside first.
-const peek = (terminal) => { if (props()?.overlay) closeOverlay(props().overlay); run("terminal.peek", { terminal }); };
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastAssistantText, whyText, logPath, wakes, cliArgv, leadCanTake } from "./lib.js";
+import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, theme, home } from "herdr";
+import { COLUMNS, COL_TEXT, columns, taskBadge, lastAssistantText, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000;
 const sans = (size, color, text) => div().font_family(SANS).text_size(size).text_color(color).child(text);
 const mono = (size, color, text) => div().font_family(MONO).text_size(size).text_color(color).child(text);
+const FROM_KEY = "task-board.from";
 const task = (args) => { const [cmd, argv] = cliArgv(args); return exec(cmd, argv); };
 
 export default class TaskBoard extends View {
   init(_props, cx) {
+    if (props()?.overlay) {
+      this.opener = true;
+      const r = toggleTab({ spaces: spaces(), panes: panes(), focused: focused(), from: shared(FROM_KEY) ?? null, mod: "task-board" });
+      setShared(FROM_KEY, r.from);
+      for (const s of r.steps) run(...s);
+      closeOverlay(props().overlay);
+      return;
+    }
     this.tasks = []; this.sel = null; this.prs = {}; this.why = {}; this.prev = {}; this.pending = {}; this.flash = ""; this.reply = null; this.err = "";
     this.newTask = InputState.new({ placeholder: "New task: one line, then ↵" });
     this.newTask.on("submit", (_e, c) => this.start(c));
@@ -109,7 +115,7 @@ export default class TaskBoard extends View {
     const tag = c.col === "stalled" || c.col === "parked" ? COL_TEXT[c.col] : c.issue ?? (c.reason ? "new" : "");
     const replying = this.reply?.task === tk.id && this.reply?.card === c.id;
     const acts = [];
-    if (c.terminal) acts.push(this.btn(t, `${key}:peek`, "Peek", () => peek(c.terminal)));
+    if (c.terminal) acts.push(this.btn(t, `${key}:peek`, "Peek", () => run("terminal.peek", { terminal: c.terminal })));
     if (c.col === "queued") acts.push(this.btn(t, `${key}:start`, "Start now", (cx) => this.act(["card", "start", tk.id, c.id], `started ${c.id}`, cx)));
     if (g && !q) { acts.push(this.btn(t, `${key}:ok`, "Approve", (cx) => this.act(["approve", tk.id, c.id, "--at", g.at], `approved ${c.id}`, cx), true));
       acts.push(this.btn(t, `${key}:no`, "Decline", (cx) => this.act(["decline", tk.id, c.id, "--at", g.at], `declined ${c.id}`, cx))); }
@@ -123,6 +129,7 @@ export default class TaskBoard extends View {
   }
 
   render() {
+    if (this.opener) return div();
     const t = theme(), tk = this.tasks.find((x) => x.id === this.sel), terms = this.terms();
     const list = v_flex().w(240).flex_none().h_full().border_r(1).border_color(t.border).bg(t.chrome)
       .child(sans(13, t.foreground, "Tasks").font_semibold().px(12).pt(10).pb(6))
@@ -143,7 +150,7 @@ export default class TaskBoard extends View {
       .child(h_flex().w_full().gap(8).items_center().p(6).rounded(6).border_1().border_color(t.working)
         .child(mono(11, t.working, `Lead · ${lead?.state === "live" ? lead.status ?? "no status: a prompt may be waiting, Peek" : "gone"}`).flex_none())
         .child(sans(11, t.muted, leadWhy).flex_1().min_w(0).truncate())
-        .when(!!tk.lead?.terminal, (e) => e.child(this.btn(t, "lead:peek", "Peek", () => peek(tk.lead.terminal))))
+        .when(!!tk.lead?.terminal, (e) => e.child(this.btn(t, "lead:peek", "Peek", () => run("terminal.peek", { terminal: tk.lead.terminal }))))
         .child(this.btn(t, "lead:tell", "Tell", () => { this.reply = { task: tk.id, card: "lead", question: tk.lead?.gate?.kind === "question" }; this.answer.focus(); })))
       .when(this.reply?.card === "lead", (e) => e.child(Input.new(this.answer).w_full().h(28).px(6).rounded(5).border_1().border_color(t.accent).bg(t.background).text_size(12)));
     const cols = h_flex().w_full().flex_1().min_h(0).gap(8).p(10).items_start().children(COLUMNS.map(([k, label]) =>

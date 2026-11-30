@@ -74,3 +74,17 @@ export const COL_TEXT = { needs: "needs you", stalled: "stalled", parked: "parke
 // the board's one line reaches the lead only between turns: typed into a prompt it could pick that prompt's answer.
 // A lead whose terminal is gone takes it too: `task send` resumes the session.
 export function leadCanTake(term) { return !term || term.state !== "live" || term.status === "idle" || term.status === "done"; }
+
+// The toggle key: open the Tasks tab, switch to it, or from it go back to where you were.
+export function toggleTab({ spaces, panes, focused, from, mod }) {
+  const tab = panes.find((p) => p.mod === mod)?.tab;
+  const space = tab && spaces.find((s) => s.tabs.some((t) => t.id === tab));
+  const go = (s, t) => [...(s !== focused?.space ? [["space.select", { id: s }]] : []), ["tab.select", { id: t }]];
+  if (space && focused?.tab === tab) {
+    const back = from && spaces.find((s) => s.id === from.space && s.tabs.some((t) => t.id === from.tab));
+    return { steps: back ? go(back.id, from.tab) : [], from };
+  }
+  const here = focused ? at(focused) : from;
+  return { steps: space ? go(space.id, tab) : [["tab.new", { mod, name: "Tasks" }]], from: here };
+}
+const at = (f) => ({ space: f.space, tab: f.tab });
