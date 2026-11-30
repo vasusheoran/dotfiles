@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, notify, theme, home } from "herdr";
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems } from "./lib.js";
+import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000, MCP_MS = 120_000;
@@ -236,6 +236,12 @@ export default class TaskBoard extends View {
       .child(h_flex().w_full().gap(6).child(mono(10, t.dim, tag).flex_1().min_w(0).truncate()).when(c.col === "working", (e) => e.child(mono(10, t.dim, ago(c.created, Date.now())).flex_none())))
       .when(!!g && !!lastAnswer(c), (e) => e.child(sans(11, t.dim, lastAnswer(c)).w_full().truncate()))
       .when(!!g, (e) => e.child(sans(12, t.foreground, `${g.kind}: ${open ? g.text : headline(g.text)}`).w_full()))
+      .children((g ? gateCommands(g.text) : []).map((cmd, i) => h_flex().id(`${key}:cmd${i}`).w_full().gap(4).items_center().p(4).rounded(5).bg(t.background)
+        .child(mono(10, t.foreground, cmd).flex_1().min_w(0).truncate())
+        .child(this.btn(t, `${key}:copy${i}`, "Copy", () => { exec("sh", ["-c", 'printf %s "$1" | pbcopy', "sh", cmd]); this.flash = "command copied"; }))
+        .child(this.btn(t, `${key}:run${i}`, "Run it", (cx) => q
+          ? this.act(["answer", tk.id, c.id, `Yes, run it yourself: ${cmd}`], `${c.id} will run it`, cx)
+          : this.act(["approve", tk.id, c.id, "--at", g.at, `Run it yourself: ${cmd}`], `${c.id} will run it`, cx)))))
       .when(links.length > 0, (e) => e.child(h_flex().w_full().flex_wrap().gap(4).children(links.map((l, i) =>
         this.btn(t, `${key}:link${i}`, `${/\.(mp4|mov|webm)$/i.test(l.url) ? "▶ " : "↗ "}${l.label.length > 26 ? `${l.label.slice(0, 25)}…` : l.label}`, () => exec("open", [l.url]))))))
       .when(long, (e) => e.child(div().id(`${key}:more`).text_size(11).text_color(t.accent).cursor_pointer()

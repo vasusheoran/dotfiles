@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -273,4 +273,12 @@ test("mcpProblems lists the MCP servers that are not fully up, with what to do",
   ]);
   assert.deepEqual(mcpProblems("canvas: x - ✔ Connected\n"), []);
   assert.deepEqual(mcpProblems(""), []);
+});
+
+test("gateCommands finds the commands a gate asks for: code spans that read as commands, and text after Run:", () => {
+  const c2 = "Submit iOS 1.6.1. Steps: (1) In App Store Connect, add the text of ios/fastlane/review-notes/x.txt. (2) Run: gh workflow run ios-release.yml -R zakshahq/kuchbhi -f submit=true -f build=44 (Mac runner). (3) After approval, check.";
+  assert.deepEqual(gateCommands(c2), ["gh workflow run ios-release.yml -R zakshahq/kuchbhi -f submit=true -f build=44"]);
+  assert.deepEqual(gateCommands("OK to run `vault kv get -field=key_id secret/bastion/ios/asc`? Or `aws login` first. Not `main`."),
+    ["vault kv get -field=key_id secret/bastion/ios/asc", "aws login"]);
+  assert.deepEqual(gateCommands("No commands here."), []);
 });

@@ -189,3 +189,13 @@ export function mcpProblems(text) {
   }
   return out;
 }
+
+// commands a gate asks for, in order, once each: `code spans` with a space in them, and what follows "Run:" up to "(", ". " or the end
+export function gateCommands(text) {
+  const out = [], s = String(text ?? "");
+  for (const m of s.matchAll(/`([^`]+)`|\bRun: (.+?)(?= \(|\. |\.?$)/gm)) {
+    const c = (m[1] ?? m[2]).trim();
+    if (/^[a-z][\w.-]*\s+\S/.test(c) && !out.includes(c)) out.push(c);
+  }
+  return out;
+}
