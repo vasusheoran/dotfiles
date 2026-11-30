@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -202,4 +202,12 @@ test("gateLinks reads markdown links and bare issue refs, once each", () => {
 test("headline is the gate's first sentence, without its links", () => {
   assert.equal(headline(GATE), "OK to schedule week two?");
   assert.equal(headline("Merge PR https://github.com/o/r/pull/3 now. Then more."), "Merge PR now.");
+});
+
+test("newlyWaiting names the gates that opened since the last look; the first look tells nobody", () => {
+  const before = { "a/c1": "t1", "a/lead": "t2" };
+  assert.deepEqual(newlyWaiting(null, before), []);
+  assert.deepEqual(newlyWaiting(before, before), []);
+  assert.deepEqual(newlyWaiting(before, { "a/c1": "t1", "a/lead": "t3", "b/c2": "t4" }), ["a/lead", "b/c2"]);
+  assert.deepEqual(newlyWaiting(before, {}), []);
 });

@@ -140,3 +140,9 @@ export function headline(text) {
   const plain = String(text ?? "").replace(LINK, (m, label) => label ?? "").replace(/\s+/g, " ").replace(/\s+([.,;:?!])/g, "$1").trim();
   return plain.match(/^.*?[.?!](?=\s|$)/)?.[0] ?? plain;
 }
+
+// open gates keyed "<task>/<card>" with the gate's `at`: the ones that are new or replaced since the last look
+export function newlyWaiting(prev, now) {
+  if (!prev) return [];
+  return Object.keys(now).filter((k) => prev[k] !== now[k]);
+}

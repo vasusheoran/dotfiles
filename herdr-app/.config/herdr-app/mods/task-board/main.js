@@ -5,8 +5,8 @@
 // Opened as a tab; it gives each lead a tab of its own (leads run without a pane otherwise). The toggle key opens this mod as a tiny overlay that only switches tabs (toggleTab), then closes. The zaksha-board mod is separate and untouched.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, theme, home } from "herdr";
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline } from "./lib.js";
+import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, notify, theme, home } from "herdr";
+import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000;
@@ -41,6 +41,7 @@ export default class TaskBoard extends View {
     catch { this.err = "work task ls: not JSON"; }
     if (!this.tasks.some((t) => t.id === this.sel)) this.sel = this.tasks[0]?.id ?? null;
     this.keepLeads();
+    this.tellWaiting();
     await Promise.all([this.readPrs(), this.readWhy()]);
     this.wake();
     cx.notify();
@@ -59,6 +60,40 @@ export default class TaskBoard extends View {
       const pane = panes().find((p) => p.terminal === terminal);
       if (pane) { run("tab.rename", { id: pane.tab, name: `Lead: ${line.slice(0, 28)}` }); delete this.naming[terminal]; }
     }
+  }
+
+  // a gate that opens posts a notification, so nobody has to watch the board; the first look after a start posts none
+  tellWaiting() {
+    const now = {}, gates = {};
+    for (const t of this.tasks) for (const [id, x] of [["lead", t.lead], ...t.cards.map((c) => [c.id, c])])
+      if (x?.gate) { now[`${t.id}/${id}`] = x.gate.at; gates[`${t.id}/${id}`] = { task: t, gate: x.gate }; }
+    for (const k of newlyWaiting(this.seenGates ?? null, now)) {
+      const { task: t, gate } = gates[k];
+      notify({ title: `Needs you: ${t.line.slice(0, 48)}`, body: headline(gate.text), level: "warning", action: { name: "mod.open", args: { name: "task-board" } } });
+    }
+    this.seenGates = now;
+  }
+
+  // a waiting card's own reply box: Enter asks (or answers a question); Approve and Decline send what is typed as their note
+  box(key, ctx) {
+    (this.ctx ??= {})[key] = ctx;
+    const inputs = (this.inputs ??= {});
+    if (!inputs[key]) {
+      inputs[key] = InputState.new({ placeholder: ctx.question ? "Your answer, then ↵" : "Ask (↵), or a note for Approve / Decline" });
+      inputs[key].on("submit", (_e, cx) => {
+        const text = inputs[key].value().trim(), c = this.ctx[key]; if (!text) return;
+        inputs[key].set_value("");
+        this.act([c.question ? "answer" : "send", c.task, c.card, text], `sent to ${c.card}`, cx);
+      });
+    }
+    return inputs[key];
+  }
+
+  decide(key, verb, tk, c, g, cx) {
+    const input = this.inputs?.[key], note = input?.value().trim() ?? "";
+    if (verb === "decline" && !note) { this.flash = "Type why in the box, then Decline"; input?.focus(); return; }
+    input?.set_value("");
+    this.act([verb, tk.id, c.id, "--at", g.at, ...(note ? [note] : [])], verb === "approve" && g.kind === "finish" ? "finish line agreed" : `${verb}d ${c.id}`, cx);
   }
 
   async readPrs() {
@@ -151,9 +186,10 @@ export default class TaskBoard extends View {
     const acts = [];
     if (c.terminal) acts.push(this.btn(t, `${key}:peek`, "Peek", () => run("terminal.peek", { terminal: c.terminal })));
     if (c.col === "queued") acts.push(this.btn(t, `${key}:start`, "Start now", (cx) => this.act(["card", "start", tk.id, c.id], `started ${c.id}`, cx)));
-    if (g && !q) { acts.push(this.btn(t, `${key}:ok`, "Approve", (cx) => this.act(["approve", tk.id, c.id, "--at", g.at], g.kind === "finish" ? "finish line agreed" : `approved ${c.id}`, cx), true));
-      acts.push(this.btn(t, `${key}:no`, "Decline", (cx) => this.act(["decline", tk.id, c.id, "--at", g.at], `declined ${c.id}`, cx))); }
-    if (c.session || g) acts.push(this.btn(t, `${key}:tell`, q ? "Answer" : g ? "Ask" : "Tell", () => { this.reply = { task: tk.id, card: c.id, question: q }; this.answer.focus(); }, q));
+    if (g && !q) { acts.push(this.btn(t, `${key}:ok`, "Approve", (cx) => this.decide(key, "approve", tk, c, g, cx), true));
+      acts.push(this.btn(t, `${key}:no`, "Decline", (cx) => this.decide(key, "decline", tk, c, g, cx))); }
+    if (c.session && !g) acts.push(this.btn(t, `${key}:tell`, "Tell", () => { this.reply = { task: tk.id, card: c.id, question: false }; this.answer.focus(); }));
+    const box = g ? this.box(key, { task: tk.id, card: c.id, question: q }) : null;
     return v_flex().id(key).w_full().flex_none().p(8).gap(4).rounded(7).border_1().border_color(c.col === "needs" || c.col === "stalled" ? t.accent : t.border).bg(t.raised)
       .child(sans(12, t.foreground, c.title).font_semibold().w_full().max_h(34).overflow_hidden())
       .child(h_flex().w_full().gap(6).child(mono(10, t.dim, tag).flex_1().min_w(0).truncate()).when(c.col === "working", (e) => e.child(mono(10, t.dim, ago(c.created, Date.now())).flex_none())))
@@ -164,7 +200,8 @@ export default class TaskBoard extends View {
         .on_click((_e, cx) => { cx.stop_propagation(); (this.expanded ??= {})[key] = !open; cx.notify(); }).child(open ? "Less" : "Details")))
       .when(!g && !!why, (e) => e.child(h_flex().w_full().gap(4).child(sans(11, c.col === "working" ? t.working : t.dim, c.col === "working" ? "Now" : "Last").flex_none()).child(sans(11, t.muted, why).flex_1().min_w(0).truncate())))
       .when(replying, (e) => e.child(this.replyBox(t)))
-      .when(acts.length > 0, (e) => e.child(h_flex().w_full().flex_wrap().gap(4).children(acts)));
+      .when(acts.length > 0, (e) => e.child(h_flex().w_full().flex_wrap().gap(4).children(acts)))
+      .when(!!box, (e) => e.child(Input.new(box).w_full().h(28).px(6).rounded(5).border_1().border_color(t.accent).bg(t.background).text_size(12)));
   }
 
   render() {
