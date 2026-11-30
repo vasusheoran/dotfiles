@@ -4,7 +4,7 @@
 // Run: node server.mjs (serve) · node server.mjs set-pass (store a passphrase hash, read from stdin)
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
-import { readFileSync, writeFileSync, mkdirSync, createReadStream, statSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, createReadStream, statSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname, extname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -123,7 +123,8 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
   return srv;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+// realpath: launchd starts this through the ~/.config symlink
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (process.argv[2] === "set-pass") {
     const pass = readFileSync(0, "utf8").trim(); if (pass.length < 12) { console.error("use at least 12 characters"); process.exit(2); }
     const f = join(homedir(), ".config", "task-board-web", "pass.hash"); mkdirSync(dirname(f), { recursive: true });
