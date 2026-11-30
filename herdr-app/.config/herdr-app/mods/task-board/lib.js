@@ -115,3 +115,28 @@ export function ago(iso, now) {
   const m = Math.floor((now - Date.parse(iso)) / 60000);
   return m < 1 ? "<1m" : m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`;
 }
+
+// links in a gate's text, in order, once each: markdown links, URLs, absolute file paths, owner/repo#N
+const LINK = /\[([^\]]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s)'"<>]+)|(?<![\w/])(\/(?:[\w.@-]+\/)+[\w.@-]+\.[A-Za-z0-9]+)|\b([\w.-]+\/[\w.-]+)#(\d+)\b/g;
+const trim = (u) => u.replace(/[.,;:]+$/, "");
+function linkLabel(url) {
+  const gh = url.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/(?:issues|pull)\/(\d+)(#issuecomment)?/);
+  if (gh) return `${gh[1]}#${gh[2]}${gh[3] ? " comment" : ""}`;
+  return url.replace(/[?#].*$/, "").replace(/\/$/, "").split("/").pop() || url;
+}
+export function gateLinks(text) {
+  const out = [], seen = new Set();
+  for (const m of String(text ?? "").matchAll(LINK)) {
+    const l = m[1] ? { label: m[1], url: m[2] } : m[3] || m[4] ? { label: null, url: trim(m[3] ?? m[4]) }
+      : { label: `${m[5]}#${m[6]}`, url: `https://github.com/${m[5]}/issues/${m[6]}` };
+    if (seen.has(l.url)) continue;
+    seen.add(l.url); out.push({ label: l.label ?? linkLabel(l.url), url: l.url });
+  }
+  return out;
+}
+
+// a gate's first sentence with its links taken out: what the card asks, in one line
+export function headline(text) {
+  const plain = String(text ?? "").replace(LINK, (m, label) => label ?? "").replace(/\s+/g, " ").replace(/\s+([.,;:?!])/g, "$1").trim();
+  return plain.match(/^.*?[.?!](?=\s|$)/)?.[0] ?? plain;
+}

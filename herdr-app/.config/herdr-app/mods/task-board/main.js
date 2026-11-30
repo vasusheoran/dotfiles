@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, theme, home } from "herdr";
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago } from "./lib.js";
+import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000;
@@ -147,7 +147,7 @@ export default class TaskBoard extends View {
   card(t, tk, c) {
     const key = `${tk.id}/${c.id}`, why = this.why[key]?.text ?? "", g = c.gate, q = g?.kind === "question";
     const tag = c.col === "stalled" || c.col === "parked" ? COL_TEXT[c.col] : c.issue ?? (c.reason ? "new" : "");
-    const replying = c.id !== "lead" && this.reply?.task === tk.id && this.reply?.card === c.id, open = !!this.expanded?.[key], long = (g?.text ?? "").length > 110;
+    const replying = c.id !== "lead" && this.reply?.task === tk.id && this.reply?.card === c.id, open = !!this.expanded?.[key], links = gateLinks(g?.text), long = !!g && headline(g.text) !== g.text.trim();
     const acts = [];
     if (c.terminal) acts.push(this.btn(t, `${key}:peek`, "Peek", () => run("terminal.peek", { terminal: c.terminal })));
     if (c.col === "queued") acts.push(this.btn(t, `${key}:start`, "Start now", (cx) => this.act(["card", "start", tk.id, c.id], `started ${c.id}`, cx)));
@@ -157,9 +157,11 @@ export default class TaskBoard extends View {
     return v_flex().id(key).w_full().flex_none().p(8).gap(4).rounded(7).border_1().border_color(c.col === "needs" || c.col === "stalled" ? t.accent : t.border).bg(t.raised)
       .child(sans(12, t.foreground, c.title).font_semibold().w_full().max_h(34).overflow_hidden())
       .child(h_flex().w_full().gap(6).child(mono(10, t.dim, tag).flex_1().min_w(0).truncate()).when(c.col === "working", (e) => e.child(mono(10, t.dim, ago(c.created, Date.now())).flex_none())))
-      .when(!!g, (e) => e.child(sans(12, t.foreground, `${g.kind}: ${g.text}`).w_full().when(!open, (x) => x.max_h(60).overflow_hidden())))
+      .when(!!g, (e) => e.child(sans(12, t.foreground, `${g.kind}: ${open ? g.text : headline(g.text)}`).w_full()))
+      .when(links.length > 0, (e) => e.child(h_flex().w_full().flex_wrap().gap(4).children(links.map((l, i) =>
+        this.btn(t, `${key}:link${i}`, `${/\.(mp4|mov|webm)$/i.test(l.url) ? "▶ " : "↗ "}${l.label.length > 26 ? `${l.label.slice(0, 25)}…` : l.label}`, () => exec("open", [l.url]))))))
       .when(long, (e) => e.child(div().id(`${key}:more`).text_size(11).text_color(t.accent).cursor_pointer()
-        .on_click((_e, cx) => { cx.stop_propagation(); (this.expanded ??= {})[key] = !open; cx.notify(); }).child(open ? "Less" : "More")))
+        .on_click((_e, cx) => { cx.stop_propagation(); (this.expanded ??= {})[key] = !open; cx.notify(); }).child(open ? "Less" : "Details")))
       .when(!g && !!why, (e) => e.child(h_flex().w_full().gap(4).child(sans(11, c.col === "working" ? t.working : t.dim, c.col === "working" ? "Now" : "Last").flex_none()).child(sans(11, t.muted, why).flex_1().min_w(0).truncate())))
       .when(replying, (e) => e.child(this.replyBox(t)))
       .when(acts.length > 0, (e) => e.child(h_flex().w_full().flex_wrap().gap(4).children(acts)));

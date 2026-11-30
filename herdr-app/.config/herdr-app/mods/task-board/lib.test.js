@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -179,4 +179,27 @@ test("ago says how long a card has been going, in the largest whole unit", () =>
   assert.equal(ago("2026-11-30T12:30:00Z", now), "2h");
   assert.equal(ago("2026-11-28T15:00:00Z", now), "2d");
   assert.equal(ago(null, now), "");
+});
+
+const GATE = "OK to schedule week two? Queue page: /Users/x/reels/out/queue/index.html (7 reels; why: week-one report https://github.com/o/r/issues/1246#issuecomment-72). Please play one reel: /Users/x/reels/out/r14-en.mp4. Reply 'OK'.";
+
+test("gateLinks turns the gate's links and files into named buttons, in order", () => {
+  assert.deepEqual(gateLinks(GATE), [
+    { label: "index.html", url: "/Users/x/reels/out/queue/index.html" },
+    { label: "o/r#1246 comment", url: "https://github.com/o/r/issues/1246#issuecomment-72" },
+    { label: "r14-en.mp4", url: "/Users/x/reels/out/r14-en.mp4" },
+  ]);
+});
+
+test("gateLinks reads markdown links and bare issue refs, once each", () => {
+  assert.deepEqual(gateLinks("See [the report](https://x.dev/r) and zakshahq/kuchbhi#12, again https://x.dev/r."), [
+    { label: "the report", url: "https://x.dev/r" },
+    { label: "zakshahq/kuchbhi#12", url: "https://github.com/zakshahq/kuchbhi/issues/12" },
+  ]);
+  assert.deepEqual(gateLinks("no links here"), []);
+});
+
+test("headline is the gate's first sentence, without its links", () => {
+  assert.equal(headline(GATE), "OK to schedule week two?");
+  assert.equal(headline("Merge PR https://github.com/o/r/pull/3 now. Then more."), "Merge PR now.");
 });
