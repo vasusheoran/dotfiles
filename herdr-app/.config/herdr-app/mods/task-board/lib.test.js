@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, landGates } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, landGates, land } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -514,4 +514,56 @@ test("the board asks the landing hook itself, with the exact command it will run
 
 test("shift-L lands the top ready card", () => {
   assert.equal(keyAction("shift-l"), "land");
+});
+
+// Land, shared by the desk board and the phone page (kuchbhi#1435): a fake exec stands in for work, gh and the hook
+const fakeExec = ({ verdict = "allow", mergeCode = 0, after = "OPEN", answerCode = 0 } = {}) => {
+  const calls = [], tried = new Set();
+  const exec = async (cmd, args) => {
+    calls.push([cmd, ...args].join(" "));
+    if (cmd === "work" && args[1] === "answer") return { code: answerCode, stdout: "", stderr: answerCode ? "no such ask" : "" };
+    if (cmd === "work") return { code: 0, stdout: "", stderr: "" };
+    if (cmd === "sh") return { code: 0, stdout: JSON.stringify({ hookSpecificOutput: { permissionDecision: verdict, permissionDecisionReason: "merge-green: checks are red" } }), stderr: "" };
+    if (args[1] === "view") return { code: 0, stdout: JSON.stringify({ headRefOid: H, state: tried.has(args[2]) ? after : "OPEN" }), stderr: "" };
+    if (args[1] === "merge") { tried.add(args[2]); return { code: mergeCode, stdout: "", stderr: mergeCode ? "GitHub said no" : "" }; }
+    return { code: 1, stdout: "", stderr: "unexpected" };
+  };
+  return { calls, exec };
+};
+const two = () => ask({ after_landing: ["roll stage"], prs: [{ id: "a-1", repo: "o/r", pr: 7, head: H, key: null }, { id: "a-2", repo: "x/y", pr: 3, head: H, key: null }] });
+const ready2 = { "o/r#7": view(), "x/y#3": view() };
+const opts = (f) => ({ exec: f.exec, hook: "/h.sh", cwd: "/home", say: () => {} });
+
+test("Land on a waiting ask records the owner's answer, then asks the hook and lands each PR in order", async () => {
+  const f = fakeExec();
+  const out = await land(two(), ready2, opts(f));
+  assert.match(f.calls[0], /^work ask answer a-1 --key a --by owner --via screen --note /);
+  const steps = f.calls.slice(1).map((c) => c.split(" ").slice(0, 3).join(" "));
+  assert.deepEqual(steps, ["gh pr view", "sh -c printf", "gh pr merge", "work ask progress", "gh pr view", "sh -c printf", "gh pr merge", "work ask progress"]);
+  assert.ok(f.calls.includes(`gh pr merge 7 --squash --match-head-commit ${H} -R o/r --delete-branch`));
+  assert.ok(f.calls.includes("work ask progress a-1 --pr x/y#3 --state landed"));
+  assert.deepEqual(out, { ok: true, msg: "landed. Next: roll stage" });
+});
+
+test("a hook refusal records the failure with its reason and stops the chain before gh lands anything", async () => {
+  const f = fakeExec({ verdict: "deny" });
+  const out = await land(two(), ready2, opts(f));
+  assert.ok(!f.calls.some((c) => c.startsWith("gh pr merge")));
+  assert.ok(f.calls.includes("work ask progress a-1 --pr o/r#7 --state failed --reason checks are red"));
+  assert.ok(!f.calls.some((c) => c.includes("x/y")), "the second PR is not touched");
+  assert.deepEqual(out, { ok: false, msg: "o/r#7 not landed: checks are red" });
+});
+
+test("when the owner's answer does not record, no PR is touched", async () => {
+  const f = fakeExec({ answerCode: 1 });
+  const out = await land(two(), ready2, opts(f));
+  assert.equal(f.calls.length, 1); assert.deepEqual(out, { ok: false, msg: "not landed: no such ask" });
+});
+
+test("an approved ask skips the answer, and a failed gh call on a PR GitHub shows landed counts as landed", async () => {
+  const f = fakeExec({ mergeCode: 1, after: "MERGED" });
+  const out = await land(ask({ state: "approved" }), { "o/r#7": view() }, opts(f));
+  assert.ok(!f.calls.some((c) => c.startsWith("work ask answer")));
+  assert.ok(f.calls.includes("work ask progress a-1 --pr o/r#7 --state landed"));
+  assert.equal(out.ok, true);
 });

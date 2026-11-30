@@ -309,6 +309,38 @@ export function hookVerdict(stdout) {
   return { ok: o.permissionDecision === "allow", why: String(o.permissionDecisionReason ?? "").replace(/^merge-green: /, "") };
 }
 
+// Land, for the desk board and the phone page (kuchbhi#1435): record the owner's Merge answer (if not yet), then each PR in the
+// batch's order: read it from GitHub again, ask the landing hook, land, record. The first refusal or failure stops the chain;
+// the ask stays, so Land tries again. exec(cmd, args) -> {code, stdout, stderr}; say(msg) reports each step.
+const LAND_NOTE = "The task board lands these PRs now, in order; do not land them yourself. Do the after-landing steps once they have landed.";
+export async function land(a, views, { exec, hook, cwd, say = () => {} }) {
+  const ask = (args) => exec("work", ["ask", ...args]).catch((e) => ({ code: 1, stderr: String(e) }));
+  const last = (r) => String(r?.stderr ?? "").trim().split("\n").pop();
+  const done = (ok, msg) => { say(msg); return { ok, msg }; };
+  if (a.state === "waiting") {
+    const r = await ask(["answer", a.id, "--key", "a", "--by", "owner", "--via", "screen", "--note", LAND_NOTE]);
+    if (r?.code !== 0) return done(false, `not landed: ${last(r)}`);
+  }
+  for (const p of landSteps(a, views)) {
+    const ref = `${p.repo}#${p.pr}`, now = async () => { const v = await exec("gh", ["pr", "view", String(p.pr), "-R", p.repo, "--json", "headRefOid,state"]).catch(() => null);
+      try { return JSON.parse(v.stdout); } catch { return null; } };
+    const record = async () => { const r = await ask(["progress", a.id, "--pr", ref, "--state", "landed"]);
+      if (r?.code !== 0) { done(false, `${ref} landed, but the ask did not record it: ${last(r)}`); return false; } say(`landed ${ref}`); return true; };
+    const fail = async (why) => { await ask(["progress", a.id, "--pr", ref, "--state", "failed", "--reason", why]); return done(false, `${ref} not landed: ${why}`); };
+    const pr = await now();
+    if (!pr?.headRefOid) return done(false, `not landed: could not read ${ref} from GitHub`);
+    if (pr.state === "MERGED") { if (!(await record())) return { ok: false, msg: `${ref} landed, but the ask did not record it` }; continue; } // landed elsewhere since the last read
+    const h = await exec("sh", ["-c", 'printf %s "$1" | bash "$2"', "sh", hookInput(p.repo, p.pr, pr.headRefOid, cwd), hook]).catch(() => null);
+    const verdict = hookVerdict(h?.stdout ?? "");
+    if (!verdict.ok) return fail(verdict.why);
+    const m = await exec("gh", ["pr", "merge", String(p.pr), "--squash", "--match-head-commit", pr.headRefOid, "-R", p.repo, "--delete-branch"]).catch((e) => ({ code: 1, stderr: String(e) }));
+    // a failed call whose PR GitHub shows merged anyway (someone else landed it) is a landing, not a failure
+    if (m?.code !== 0 && (await now())?.state !== "MERGED") return fail(last(m) || "gh did not land it");
+    if (!(await record())) return { ok: false, msg: `${ref} landed, but the ask did not record it` };
+  }
+  return done(true, a.after_landing?.length ? `landed. Next: ${a.after_landing.join("; ")}` : "landed");
+}
+
 // the selected card as {col, row} over the columns' card counts; col -1 is the lead strip
 export function moveSel(counts, cur, dir) {
   const filled = counts.map((n, i) => (n > 0 ? i : -1)).filter((i) => i >= 0);

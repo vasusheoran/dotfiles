@@ -6,13 +6,12 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, openOverlay, nextCommand, notify, theme, home } from "herdr";
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, landSteps, hookInput, hookVerdict, landGates } from "./lib.js";
+import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, landGates, land } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000, MCP_MS = 120_000, LAND_MS = 30_000;
 // the global landing hook (Claude's PreToolUse hook in ~/.claude/settings.json); Land asks it before every PR
 const LAND_HOOK = "workspace/vasu/homelab/scripts/claude-global/merge-green.sh";
-const LAND_NOTE = "The task board lands these PRs now, in order; do not land them yourself. Do the after-landing steps once they have landed.";
 const sans = (size, color, text) => div().font_family(SANS).text_size(size).text_color(color).child(text);
 const mono = (size, color, text) => div().font_family(MONO).text_size(size).text_color(color).child(text);
 const FROM_KEY = "task-board.from", FOCUS_KEY = "task-board.focus";
@@ -194,35 +193,12 @@ export default class TaskBoard extends View {
     }).catch((e) => { this.landErr = `work ask open did not run: ${e}`; }).finally(() => { this.landBusy = false; cx.notify(); });
   }
 
-  // Land: record the owner's Merge answer (if not yet), then each PR in the batch's order: ask the landing hook, land, report.
-  // The first refusal or failure stops the chain and shows on the card; the ask stays, so Land tries again.
+  // Land (lib.js land): the first refusal or failure stops the chain and shows on the card; the ask stays, so Land tries again
   async landAsk(a, cx) {
     if (this.landing) return;
     this.landing = a.id; this.flash = `landing: ${a.title}`; cx.notify();
-    const say = (msg) => { this.flash = msg; cx.notify(); };
     try {
-      if (a.state === "waiting") {
-        const r = await askCmd(["answer", a.id, "--key", "a", "--by", "owner", "--via", "screen", "--note", LAND_NOTE]);
-        if (r?.code !== 0) return say(`not landed: ${lastLine(r)}`);
-      }
-      for (const p of landSteps(a, this.landViews ?? {})) {
-        const ref = `${p.repo}#${p.pr}`, now = async () => { const v = await exec("gh", ["pr", "view", String(p.pr), "-R", p.repo, "--json", "headRefOid,state"]).catch(() => null);
-          try { return JSON.parse(v.stdout); } catch { return null; } };
-        const record = async () => { const ok = await askCmd(["progress", a.id, "--pr", ref, "--state", "landed"]);
-          if (ok?.code !== 0) { say(`${ref} landed, but the ask did not record it: ${lastLine(ok)}`); return false; } say(`landed ${ref}`); return true; };
-        const pr = await now();
-        if (!pr?.headRefOid) return say(`not landed: could not read ${ref} from GitHub`);
-        if (pr.state === "MERGED") { if (!(await record())) return; continue; } // landed elsewhere since the last read
-        const fail = async (why) => { await askCmd(["progress", a.id, "--pr", ref, "--state", "failed", "--reason", why]); say(`${ref} not landed: ${why}`); };
-        const h = await exec("sh", ["-c", 'printf %s "$1" | bash "$2"', "sh", hookInput(p.repo, p.pr, pr.headRefOid, home()), `${home()}/${LAND_HOOK}`]).catch(() => null);
-        const verdict = hookVerdict(h?.stdout ?? "");
-        if (!verdict.ok) return fail(verdict.why);
-        const m = await exec("gh", ["pr", "merge", String(p.pr), "--squash", "--match-head-commit", pr.headRefOid, "-R", p.repo, "--delete-branch"]).catch((e) => ({ code: 1, stderr: String(e) }));
-        // a failed call whose PR GitHub shows merged anyway (someone else landed it) is a landing, not a failure
-        if (m?.code !== 0 && (await now())?.state !== "MERGED") return fail(lastLine(m) || "gh did not land it");
-        if (!(await record())) return;
-      }
-      say(a.after?.length ? `landed. Next: ${a.after.join("; ")}` : "landed");
+      await land(a, this.landViews ?? {}, { exec, hook: `${home()}/${LAND_HOOK}`, cwd: home(), say: (msg) => { this.flash = msg; cx.notify(); } });
     } finally {
       // forget what GitHub showed before the landing, so no Land button shows on old data until the next read
       this.landing = null; this.landViews = {}; this.landAt = 0; this.readLand(cx);

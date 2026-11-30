@@ -14,16 +14,27 @@ const TASKS = [{ id: "device-apps", line: "Device apps", cwd: ws, state: "open",
   lead: { terminal: "t1", session: "s-lead", gate: { kind: "finish", text: "Done when Epic 12 has only owner steps left.", at: "y#2" }, decisions: [] },
   cards: [{ id: "c2", title: "iOS 1.6.1", issue: "o/r#1207", state: "started", terminal: "t2", session: "s-c2",
     gate: { kind: "publish", text: "Submit iOS 1.6.1 to App Review? See https://github.com/o/r/issues/1296 and [x](javascript:alert(1)) and run `gh workflow run ios-release.yml`.", at: "x#1" }, pr: "javascript:alert(1)",
-    decisions: [{ kind: "question", text: "Q?", answer: "test flight has 1.6.1", at: "2026-11-30T15:56:03Z" }] }] }];
+    decisions: [{ kind: "question", text: "Q?", answer: "test flight has 1.6.1", at: "2026-11-30T15:56:03Z" }] },
+    { id: "c4", title: "Fuzz step", issue: "o/r#1431", state: "started", terminal: null, session: null,
+      gate: { kind: "pr", text: "Land PR #1431 on main? See https://github.com/o/r/pull/1431", at: "x#4" }, decisions: [] }] }];
+const H = "a".repeat(40);
+const ASKS = [{ id: "a-9", title: "Land the hook fix", why_you: "It changes a hook.", ts: "2026-12-01T08:00:00Z", state: "waiting", after_landing: ["roll stage"],
+  prs: [{ id: "a-9", repo: "o/r", pr: 7, head: H, key: null, progress: null, reason: null }] }];
 let srv, base, host;
+const verdict = (d, why = "ok") => JSON.stringify({ hookSpecificOutput: { permissionDecision: d, permissionDecisionReason: `merge-green: ${why}` } });
 
 before(async () => {
   mkdirSync(bin); mkdirSync(join(ws, "reels"), { recursive: true }); writeFileSync(join(ws, "reels", "r1.mp4"), "0123456789");
   writeFileSync(join(ws, "page.html"), "<script>fetch('/api/act')</script>"); writeFileSync(join(ws, "locked.txt"), "x"); chmodSync(join(ws, "locked.txt"), 0);
   const fake = (name, body) => { writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> "${log}"\n${body}\n`); chmodSync(join(bin, name), 0o755); };
-  fake("work", `[ "$2" = ls ] && cat "${join(dir, "tasks.json")}"; exit 0`);
+  fake("work", `case "$1 $2" in "task ls") cat "${join(dir, "tasks.json")}";; "ask open") cat "${join(dir, "asks.json")}";; esac; exit 0`);
   fake("hc", `case "$1" in ls) echo '{"terminals":[{"address":"t1","name":"device-apps-lead","state":"live","status":"idle"},{"address":"t2","name":"device-apps-c2","state":"live","status":"working"}]}';; read) echo "screen of $2";; esac`);
-  fake("gh", `case "$1" in project) cat "${join(dir, "items.json")}";; api) cat "${join(dir, "epics.json")}";; esac`);
+  fake("gh", `case "$1 $2" in "project item-list") cat "${join(dir, "items.json")}";; "api graphql") cat "${join(dir, "epics.json")}";; "pr view") cat "${join(dir, "pr.json")}";; esac`);
+  writeFileSync(join(dir, "asks.json"), JSON.stringify(ASKS));
+  writeFileSync(join(dir, "pr.json"), JSON.stringify({ state: "OPEN", headRefOid: H, statusCheckRollup: [{ conclusion: "SUCCESS" }] }));
+  const hook = join(dir, "workspace/vasu/homelab/scripts/claude-global"); mkdirSync(hook, { recursive: true });
+  writeFileSync(join(hook, "merge-green.sh"), `cat > /dev/null; echo "hook" >> "${log}"; cat "${join(dir, "verdict.json")}"\n`);
+  writeFileSync(join(dir, "verdict.json"), verdict("allow"));
   writeFileSync(join(dir, "tasks.json"), JSON.stringify(TASKS));
   const item = (number, title, status, priority = "P2") => ({ status, priority, content: { number, title, repository: "zakshahq/kuchbhi", url: `https://github.com/zakshahq/kuchbhi/issues/${number}` } });
   writeFileSync(join(dir, "items.json"), JSON.stringify({ items: [item(11, "Epic 11: Filtering", "Ready"), item(12, "Card under 11", "Ready"), item(13, "Epic 13: Old", "Ready")] }));
@@ -127,4 +138,52 @@ test("the server runs its command when started through a symlink, as launchd doe
     p.stdin.end("a long enough passphrase\n"); p.on("exit", res); });
   assert.equal(code, 0);
   assert.match(readFileSync(join(home, ".config", "task-board-web", "pass.hash"), "utf8"), /^scrypt\$/);
+});
+
+// Ready to land on the phone (kuchbhi#1435)
+test("the state lists Ready to land: the owner's landing asks with each PR's status, and the cards whose gate lands a PR", async () => {
+  const s = await (await fetch(base + "/api/state", { headers: { cookie: await login() } })).json();
+  assert.deepEqual(s.land.asks.map((a) => [a.id, a.title, a.landable, a.prs.map((p) => `${p.ref} ${p.status}`)]), [["a-9", "Land the hook fix", true, ["o/r#7 ready"]]]);
+  assert.deepEqual(s.land.asks[0].after, ["roll stage"]);
+  assert.deepEqual(s.land.gates.map((g) => [g.task, g.card, g.headline]), [["device-apps", "c4", "Land PR #1431 on main?"]]);
+});
+
+test("Land records the owner's answer, asks the landing hook, lands the PR and records it", async () => {
+  const cookie = await login(); writeFileSync(log, "");
+  const r = await post("/api/land", { id: "a-9", action: "land" }, { cookie }), j = await r.json();
+  assert.equal(r.status, 200); assert.equal(j.msg, "landed. Next: roll stage");
+  const calls = readFileSync(log, "utf8");
+  assert.match(calls, /^work ask answer a-9 --key a --by owner --via screen --note /m);
+  assert.match(calls, /^hook$/m);
+  assert.match(calls, new RegExp(`^gh pr merge 7 --squash --match-head-commit ${H} -R o/r --delete-branch$`, "m"));
+  assert.match(calls, /^work ask progress a-9 --pr o\/r#7 --state landed$/m);
+});
+
+test("a hook refusal comes back to the phone with its reason, and gh never lands the PR", async () => {
+  const cookie = await login(); writeFileSync(log, ""); writeFileSync(join(dir, "verdict.json"), verdict("deny", "checks are red"));
+  try {
+    const r = await post("/api/land", { id: "a-9", action: "land" }, { cookie });
+    assert.equal(r.status, 409); assert.equal((await r.json()).error, "o/r#7 not landed: checks are red");
+    assert.doesNotMatch(readFileSync(log, "utf8"), /gh pr merge/);
+  } finally { writeFileSync(join(dir, "verdict.json"), verdict("allow")); }
+});
+
+test("Land refuses an ask that is not ready on GitHub now, or that does not exist, and runs nothing", async () => {
+  const cookie = await login(); writeFileSync(log, "");
+  writeFileSync(join(dir, "pr.json"), JSON.stringify({ state: "OPEN", headRefOid: H, statusCheckRollup: [{ conclusion: "FAILURE" }] }));
+  try {
+    const r = await post("/api/land", { id: "a-9", action: "land" }, { cookie });
+    assert.equal(r.status, 409); assert.match((await r.json()).error, /checks did not pass/);
+  } finally { writeFileSync(join(dir, "pr.json"), JSON.stringify({ state: "OPEN", headRefOid: H, statusCheckRollup: [{ conclusion: "SUCCESS" }] })); }
+  assert.equal((await post("/api/land", { id: "a-nope", action: "land" }, { cookie })).status, 404);
+  assert.doesNotMatch(readFileSync(log, "utf8"), /ask answer|ask progress|hook|pr merge/);
+});
+
+test("Decline needs a reason and records Hold with it; Land needs a session and the page's own origin", async () => {
+  const cookie = await login(); writeFileSync(log, "");
+  assert.equal((await post("/api/land", { id: "a-9", action: "decline", text: "  " }, { cookie })).status, 400);
+  assert.equal((await post("/api/land", { id: "a-9", action: "decline", text: "too risky today" }, { cookie })).status, 200);
+  assert.match(readFileSync(log, "utf8"), /^work ask answer a-9 --key b --by owner --via screen --note too risky today$/m);
+  assert.equal((await post("/api/land", { id: "a-9", action: "land" })).status, 401);
+  assert.equal((await post("/api/land", { id: "a-9", action: "land" }, { cookie, origin: "https://evil.example" })).status, 403);
 });

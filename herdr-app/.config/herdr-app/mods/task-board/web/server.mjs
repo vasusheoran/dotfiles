@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { pipeline } from "node:stream";
 import { actArgs, safeFile, hashPass, checkPass, Sessions, originOk, peerOk, clientAddr, safeHref } from "./guard.js";
 import { columns, gateLinks, gateCommands, headline, lastAnswer, leadState, lastActivity, whyText, fullText, logPath,
-  nextLeads, stuckEpics, epicSubs, EPICS_QUERY } from "../lib.js";
+  nextLeads, stuckEpics, epicSubs, EPICS_QUERY, landView, landGates, land } from "../lib.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const TYPES = { ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -44,9 +44,31 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
     return lastActivity(r.stdout);
   };
 
+  // Ready to land (kuchbhi#1435): the owner's landing asks and each PR as GitHub shows it. The page polls every 5s, so the
+  // list is read at most every 30s; Land and Decline always read it again, so nothing lands on old data.
+  const LAND_MS = 30_000, hook = join(home, "workspace/vasu/homelab/scripts/claude-global/merge-green.sh");
+  let landCache = null, landing = false;
+  const readLand = async () => {
+    const r = await run("work", ["ask", "open", "--kind", "merge"], env); let asks = [];
+    try { asks = JSON.parse(r.stdout); } catch {}
+    if (!Array.isArray(asks)) asks = [];
+    const views = {};
+    await Promise.all([...new Set(asks.flatMap((a) => a.prs.map((p) => `${p.repo}#${p.pr}`)))].map(async (ref) => {
+      const [repo, n] = ref.split("#"), v = await run("gh", ["pr", "view", n, "-R", repo, "--json", "state,headRefOid,statusCheckRollup"], env);
+      try { if (v.code === 0) views[ref] = JSON.parse(v.stdout); } catch {}
+    }));
+    return { asks, views };
+  };
+  const landList = async () => {
+    if (!landCache || Date.now() - landCache.at > LAND_MS) landCache = { at: Date.now(), data: await readLand() };
+    const { asks, views } = landCache.data;
+    return asks.map((a) => landView(a, views));
+  };
+
   async function state() {
     const [ts, tm] = await Promise.all([tasks(), terms()]);
-    return { at: Date.now(), tasks: await Promise.all(ts.map(async (t) => {
+    return { at: Date.now(), land: { asks: await landList(), gates: landGates(ts).map((g) => ({ task: g.task, line: g.line, card: g.card, title: g.title, headline: g.headline })) },
+      tasks: await Promise.all(ts.map(async (t) => {
       const g = columns(t, { terms: tm, prs: {} });
       const gateOf = (x) => (x ? { kind: x.kind, text: x.text, at: x.at, headline: headline(x.text), links: gateLinks(x.text).map((l) => ({ label: l.label, href: safeHref(l.url) })).filter((l) => l.href), commands: gateCommands(x.text) } : null);
       const card = async (c) => {
@@ -100,6 +122,26 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
         if (!args) return send(res, 400, { error: "the phone cannot do that" });
         const r = await run("work", ["task", ...args], env);
         return send(res, r.code === 0 ? 200 : 409, { ok: r.code === 0, out: r.stdout.trim(), error: r.stderr.trim().split("\n").pop() ?? "" });
+      }
+      if (req.method === "POST" && url.pathname === "/api/land") {
+        const b = await body(req);
+        if (landing) return send(res, 409, { error: "a landing is already running" });
+        landing = true; landCache = null;
+        try {
+          const { asks, views } = await readLand(), a = asks.find((x) => x.id === b?.id);
+          if (!a) return send(res, 404, { error: "no such landing ask; it may have landed or closed" });
+          if (b.action === "decline") {
+            const text = String(b.text ?? "").trim();
+            if (!text) return send(res, 400, { error: "write why, then Decline" });
+            const r = await run("work", ["ask", "answer", a.id, "--key", "b", "--by", "owner", "--via", "screen", "--note", text], env);
+            return send(res, r.code === 0 ? 200 : 409, r.code === 0 ? { ok: true, msg: "held" } : { error: r.stderr.trim().split("\n").pop() || "the ask did not record it" });
+          }
+          if (b.action !== "land") return send(res, 400, { error: "the phone cannot do that" });
+          const v = landView(a, views), stop = v.prs.find((p) => !["ready", "failed", "landed", "held"].includes(p.status));
+          if (!v.landable) return send(res, 409, { error: stop ? `${stop.ref}: ${stop.why}` : "nothing left to land" });
+          const out = await land(a, views, { exec: (cmd, args) => run(cmd, args, env), hook, cwd: home });
+          return send(res, out.ok ? 200 : 409, out.ok ? { ok: true, msg: out.msg } : { error: out.msg });
+        } finally { landing = false; landCache = null; }
       }
       if (req.method === "GET" && url.pathname === "/file") {
         const p = url.searchParams.get("p") ?? "", real = safeFile(p.startsWith("~/") ? join(home, p.slice(2)) : p, roots);

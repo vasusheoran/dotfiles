@@ -8,7 +8,7 @@
 <title>Tasks</title>
 <style>
 /* one column, touch only: big targets, what needs the owner first, no keyboard shortcuts */
-:root{--bg:#0e0f11;--pane:#15171a;--raised:#1f2226;--line:#2a2d33;--fg:#f3f3f4;--mute:#a0a4ab;--dim:#6b7078;--accent:#e8912a;--warn:#d9a14a;--bad:#e06c5f;
+:root{--bg:#0e0f11;--pane:#15171a;--raised:#1f2226;--line:#2a2d33;--fg:#f3f3f4;--mute:#a0a4ab;--dim:#6b7078;--accent:#e8912a;--warn:#d9a14a;--bad:#e06c5f;--ok:#5fb37a;
   --sans:-apple-system,system-ui,sans-serif;--mono:ui-monospace,Menlo,monospace;color-scheme:dark}
 *{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 var(--sans);-webkit-text-size-adjust:100%}
 body{padding:env(safe-area-inset-top) 0 calc(64px + env(safe-area-inset-bottom))}
@@ -22,7 +22,10 @@ header{position:sticky;top:0;z-index:2;background:var(--bg);padding:10px 16px 8p
 main{padding:10px 12px 20px;display:flex;flex-direction:column;gap:10px}
 .sec{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);margin:8px 4px 0}
 .card{display:block;background:var(--pane);border:1px solid var(--line);border-radius:14px;padding:12px 14px;width:100%;text-align:left;color:var(--fg);font:inherit}
-.card.need{border-color:var(--accent)}
+.card.need{border-color:var(--accent)}.card.land{border-color:var(--ok)}.sec.land{color:var(--ok)}
+.prs{margin-top:10px;display:flex;flex-direction:column;gap:8px}.pr{display:flex;flex-direction:column;align-items:flex-start;gap:4px}.pr .meta{margin:0 2px}
+.st{font-size:12px;font-weight:600;color:var(--warn)}.st.ready,.st.landed{color:var(--ok)}.st.red,.st.closed,.st.failed{color:var(--bad)}
+.btn.go{background:var(--ok);color:#111;font-weight:600}
 .ttl{font-weight:600}.meta{font-size:13px;color:var(--dim);margin-top:2px;overflow-wrap:anywhere}
 .q{margin-top:8px;overflow-wrap:anywhere}.now{font-size:13px;color:var(--warn);margin-top:6px;overflow-wrap:anywhere}
 .links{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
@@ -117,10 +120,49 @@ function cardRow(c, need) {
     ${c.gate ? `<div class="q">${esc(c.gate.kind)}: ${esc(c.gate.headline)}</div>` : c.now ? `<div class="now">Now · ${esc(c.now)}</div>` : ""}</button>`;
 }
 
+// Ready to land (kuchbhi#1435), across all tasks: the owner's landing asks, then cards whose gate lands a PR
+const landAsk = () => S.data?.land?.asks.find((a) => a.id === S.land);
+function landRows() {
+  const l = S.data?.land ?? { asks: [], gates: [] }, n = l.asks.length + l.gates.length;
+  if (!n) return "";
+  const ask = (a) => `<button class="card land" data-land="${esc(a.id)}"><div class="ttl">${esc(a.title)}</div>
+    <div class="meta">${esc(a.prs.map((p) => `${p.ref} ${p.status}`).join(" · "))}</div>
+    <div class="q">${a.landable ? "Ready: tap to land" : esc(a.prs.find((p) => !["ready", "landed", "held"].includes(p.status))?.why ?? "")}</div></button>`;
+  const gate = (g) => `<button class="card land" data-gate="${esc(g.task)}" data-gate-card="${esc(g.card)}"><div class="ttl">${esc(g.title)}</div>
+    <div class="meta">${esc(g.line)} · ${esc(g.card)}</div><div class="q">${esc(g.headline)}</div></button>`;
+  return `<div class="sec land">Ready to land · ${n}</div>${l.asks.map(ask).join("")}${l.gates.map(gate).join("")}`;
+}
+
+function landDetail(a) {
+  const armed = S.landArm?.id === a.id && Date.now() - S.landArm.at < 3000;
+  const prs = a.prs.map((p) => `<div class="pr"><a class="lk" href="${esc(p.url)}" target="_blank" rel="noopener">↗ ${esc(p.ref)}</a>
+    <div class="meta"><span class="st ${esc(p.status)}">${esc(p.status)}</span> · ${esc(p.why)}</div></div>`).join("");
+  return `<main><button class="back" data-back>‹ Board</button>
+    <div class="card land"><div class="ttl">${esc(a.title)}</div>${a.why ? `<div class="q msg">${esc(a.why)}</div>` : ""}<div class="prs">${prs}</div>
+      ${a.after.length ? `<div class="meta msg" style="margin-top:10px">After landing: ${esc(a.after.join("; "))}</div>` : ""}</div>
+    ${a.state === "waiting" ? `<textarea id="box" placeholder="A reason, to Decline"></textarea>` : ""}
+    <div class="acts">${a.state === "waiting" ? `<button class="btn" data-land-do="decline">Decline</button>` : ""}
+      ${a.landable ? `<button class="btn go" data-land-do="land">${armed ? "Tap again to land" : "Land"}</button>` : ""}</div>
+    ${a.landable ? "" : `<div class="meta">Land shows once every PR is ready.</div>`}</main>`;
+}
+
+async function landPost(body) {
+  if (S.busy) return; S.busy = true; S.landArm = null; render();
+  if (body.action === "land") toast("Landing…");
+  try {
+    const r = await fetch("/api/land", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) { toast(body.action === "land" ? j.msg : "Held"); S.view = "board"; S.land = null; } else toast(j.error || "That did not go through", true);
+  } catch { toast("No connection to the Mac", true); }
+  S.busy = false; await load();
+}
+
 function board(t) {
-  if (!t) return `<main><div class="empty">${S.data ? "No open task. Start one with + New or from Next." : "Loading…"}</div></main>`;
+  if (!t) return `<main>${landRows()}<div class="empty">${S.data ? "No open task. Start one with + New or from Next." : "Loading…"}</div></main>`;
   const sec = (name, list, need) => (list.length ? `<div class="sec">${name} · ${list.length}</div>${list.map((c) => cardRow(c, need)).join("")}` : "");
-  return `<main>${t.needs.length ? sec("Needs you", t.needs, true) : `<div class="sec">Nothing needs you</div>`}
+  // a card whose gate lands a PR shows once, in Ready to land
+  const gated = new Set((S.data?.land?.gates ?? []).filter((g) => g.task === t.id).map((g) => g.card)), needs = t.needs.filter((c) => !gated.has(c.id));
+  return `<main>${landRows()}${needs.length ? sec("Needs you", needs, true) : `<div class="sec">Nothing else needs you</div>`}
     ${sec("Working", t.working)}${sec("The rest", t.rest)}</main>`;
 }
 
@@ -199,12 +241,13 @@ function render() {
   // typed text stays only on the same view and card, so a note never moves to another recipient
   const t = task(), c = card(), here = S.view + "/" + S.card, keep = S.boxFor === here ? document.getElementById("box")?.value : null;
   if ((S.view === "card" || S.view === "screen") && !c) { S.view = "board"; S.card = null; }
-  const body = { card: () => detail(t, c), screen: () => screen(c), lead: () => lead(t), next, new: () => newTask(t) }[S.view]?.() ?? board(t);
+  if (S.view === "land" && !landAsk()) { S.view = "board"; S.land = null; }
+  const body = { card: () => detail(t, c), screen: () => screen(c), lead: () => lead(t), next, new: () => newTask(t), land: () => landDetail(landAsk()) }[S.view]?.() ?? board(t);
   const tab = ["lead", "next"].includes(S.view) ? S.view : "board";
   app.innerHTML = header(t) + body + `<nav>${[["board", "▤", "Board"], ["lead", "◎", "Lead"], ["next", "⌕", "Next"]]
     .map(([v, i, l]) => `<button class="${tab === v ? "on" : ""}" data-nav="${v}"><b>${i}</b>${l}</button>`).join("")}</nav>`;
   const box = document.getElementById("box"); if (box && keep != null) box.value = keep; S.boxFor = S.view + "/" + S.card;
-  if (S.busy) document.querySelectorAll("[data-do],[data-lead],[data-new]").forEach((b) => (b.disabled = true));
+  if (S.busy) document.querySelectorAll("[data-do],[data-lead],[data-new],[data-land-do]").forEach((b) => (b.disabled = true));
 }
 
 document.addEventListener("click", (e) => {
@@ -213,7 +256,16 @@ document.addEventListener("click", (e) => {
   if ("refresh" in d) return load();
   if (d.task) { S.task = d.task; S.view = "board"; S.card = null; return render(); }
   if (d.card) { S.card = d.card; S.view = "card"; scrollTo(0, 0); return render(); }
-  if ("back" in d) { S.view = "board"; S.card = null; return render(); }
+  if ("back" in d) { S.view = "board"; S.card = null; S.land = null; return render(); }
+  if (d.land) { S.land = d.land; S.view = "land"; S.landArm = null; scrollTo(0, 0); return render(); }
+  if (d.gate) { S.task = d.gate; S.card = d.gateCard; S.view = "card"; scrollTo(0, 0); return render(); }
+  if (d.landDo) {
+    const a = landAsk(); if (!a) return;
+    if (d.landDo === "decline") return text ? landPost({ id: a.id, action: "decline", text }) : toast("Write why in the box, then Decline", true);
+    // a second tap within 3 seconds lands, so one stray tap never does
+    if (S.landArm?.id === a.id && Date.now() - S.landArm.at < 3000) return landPost({ id: a.id, action: "land" });
+    S.landArm = { id: a.id, at: Date.now() }; render(); return setTimeout(render, 3100);
+  }
   if ("backCard" in d) { S.view = "card"; return render(); }
   if (d.nav) { S.view = d.nav; S.card = null; if (d.nav === "next" && S.next?.state !== "ready") loadNext(); return render(); }
   if ("nextReload" in d) return loadNext();
