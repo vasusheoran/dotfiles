@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, landGates, land } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, landGates, land, leadOverview, bodyParts, parkedLive } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -574,4 +574,72 @@ test("a PR whose head moved since the ask is refused before the hook runs, so no
   assert.ok(!f.calls.some((c) => c.startsWith("sh ") || c.startsWith("gh pr merge")));
   assert.ok(f.calls.includes("work ask progress a-1 --pr o/r#7 --state failed --reason new commits since the ask; the lead has to ask again"));
   assert.equal(out.ok, false);
+});
+
+// Next lead overview (kuchbhi#1444): what an epic holds, before the owner starts it
+const bi = (number, title, status, priority = "P2", note) => ({ status, priority, note, content: { number, title, repository: "z/k", url: `https://github.com/z/k/issues/${number}` } });
+const OV_ITEMS = [bi(1419, "Epic 24: Secrets and prod access", "Ready", "P1"),
+  bi(1199, "Rotate secrets in git history", "Ready", "P0"), bi(1166, "Grafana scrape bearer", "Ready"),
+  bi(295, "Rotate the tofu password", "In progress", "P3"), bi(923, "Finish the n8n secret cleanup", "Needs answer"),
+  bi(652, "Prod access over Tailscale", "Backlog", "P1"), bi(561, "Trial features disabled", "Blocked", "P4", "Needs the entitlement model from #348."),
+  bi(1500, "A plain P0 card", "Ready", "P0")];
+const OV_SUBS = { "z/k#1419": ["1199", "1166", "295", "923", "652", "561", "700", "701"].map((n) => ({ key: `z/k#${n}`, closed: n === "700" })) };
+
+test("the overview groups an epic's open cards by board status, keeps Needs answer cards for Waiting on you, and counts closed ones as done", () => {
+  const o = leadOverview("z/k#1419", OV_ITEMS, OV_SUBS);
+  assert.deepEqual([o.number, o.title, o.status, o.priority, o.epic, o.line], [1419, "Epic 24: Secrets and prod access", "Ready", "P1", true, "Epic 24: Secrets and prod access (z/k#1419)"]);
+  assert.deepEqual(o.groups.map((g) => [g.status, g.cards.map((c) => c.number)]),
+    [["Ready", [1199, 1166]], ["In progress", [295]], ["Blocked", [561]], ["Backlog", [652]], ["Not on the board", [701]]]);
+  assert.equal(o.groups[0].cards[0].priority, "P0");
+  assert.equal(o.groups[2].cards[0].note, "Needs the entitlement model from #348.", "a blocked card carries its note");
+  assert.equal(o.groups[0].cards[0].note, undefined, "other cards do not");
+  assert.deepEqual(o.waiting.map((w) => [w.number, w.title]), [[923, "Finish the n8n secret cleanup"]]);
+  assert.equal(o.done, 1); assert.equal(o.count, 8); assert.equal(o.nothing, null); assert.equal(o.partial, null);
+});
+
+test("open asks for the epic or its cards join Waiting on you once each; answered asks and free-text notes never do", () => {
+  const asks = [{ card: "z/k#1199", title: "Which token first?", open: true }, { card: "z/k#923", title: "Reset the bot token?", open: true },
+    { card: "z/k#1166", title: "Old question", text: "yes" }, { card: null, epic: "z/k#1419", title: "Split the epic?", open: true }];
+  const o = leadOverview("z/k#1419", OV_ITEMS, OV_SUBS, { asks });
+  assert.deepEqual(o.waiting.map((w) => [w.number, w.title]), [[923, "Finish the n8n secret cleanup"], [1199, "Which token first?"], [1419, "Split the epic?"]]);
+});
+
+test("an epic with nothing Ready or In progress says so; when the card list did not load, it says that instead of showing an empty epic", () => {
+  const items = OV_ITEMS.map((i) => (i.status === "Ready" && i.content.number !== 1419) || i.status === "In progress" ? { ...i, status: "Backlog" } : i);
+  assert.equal(leadOverview("z/k#1419", items, OV_SUBS).nothing, "only blocked, backlog or waiting cards left");
+  const closed = { "z/k#1419": [{ key: "z/k#1", closed: true }, { key: "z/k#2", closed: true }] };
+  assert.equal(leadOverview("z/k#1419", OV_ITEMS, closed).nothing, "all 2 cards closed");
+  const o = leadOverview("z/k#1419", OV_ITEMS, null);
+  assert.equal(o.partial, "The card list did not load"); assert.deepEqual(o.groups, []); assert.equal(o.nothing, null, "unknown is not nothing");
+});
+
+test("a plain card is not an epic: no groups, and it is never nothing to lead", () => {
+  const o = leadOverview("z/k#1500", OV_ITEMS, OV_SUBS);
+  assert.deepEqual([o.epic, o.groups, o.nothing, o.partial, o.line], [false, [], null, null, "A plain P0 card (z/k#1500)"]);
+});
+
+test("the goal is the body's first paragraph that is not the finish line, cut at 300 characters; the finish line is copied as written", () => {
+  const body = "Rotations that need the owner\n(Vault writes, Cloudflare, tofu).\n\nEnds when every card below is closed: #1199, #295.\n\n## Notes\nmore";
+  assert.deepEqual(bodyParts(body), { goal: "Rotations that need the owner (Vault writes, Cloudflare, tofu).", finish: "Ends when every card below is closed: #1199, #295." });
+  assert.deepEqual(bodyParts("**Done when** the gate is on in prod.\n\nWhy: users asked."), { goal: "Why: users asked.", finish: "**Done when** the gate is on in prod." });
+  assert.deepEqual(bodyParts("## Acceptance criteria\n- one"), { goal: "- one", finish: null }, "a heading is not the goal");
+  assert.equal(bodyParts("x".repeat(400)).goal.length, 300);
+  assert.deepEqual(bodyParts(""), { goal: null, finish: null });
+  assert.deepEqual(bodyParts(null), { goal: null, finish: null });
+});
+
+test("a parked epic stays until a task names it or the board shows it Done", () => {
+  const parked = { key: "z/k#1419", title: "Epic 24: Secrets and prod access" };
+  assert.deepEqual(parkedLive(parked, [], OV_ITEMS), parked);
+  assert.equal(parkedLive(parked, [{ line: "Epic 24 (z/k#1419). Start with #1199" }], OV_ITEMS), null);
+  assert.equal(parkedLive(parked, [], OV_ITEMS.map((i) => (i.content.number === 1419 ? { ...i, status: "Done" } : i))), null);
+  assert.deepEqual(parkedLive(parked, [], null), parked, "no board read yet keeps it");
+  assert.equal(parkedLive(null, [], OV_ITEMS), null);
+});
+
+test("a card the board shows Done counts as closed even while GitHub still has it open", () => {
+  const items = [...OV_ITEMS, bi(702, "Shipped, issue left open", "Done")];
+  const subs = { "z/k#1419": [...OV_SUBS["z/k#1419"], { key: "z/k#702", closed: false }] };
+  const o = leadOverview("z/k#1419", items, subs);
+  assert.ok(!o.groups.some((g) => g.status === "Done")); assert.equal(o.done, 2); assert.equal(o.count, 9);
 });

@@ -214,10 +214,44 @@ function next() {
   if (!n || n.state === "loading") return `<main><div class="empty">Reading the board…</div></main>`;
   if (n.state === "error") return `<main><div class="empty">${esc(n.why)}</div><div class="acts"><button class="btn" data-next-reload>Try again</button></div></main>`;
   const row = (x, i) => `<button class="card" data-pick="${i}"><div class="ttl">${esc(x.title)}</div><div class="meta">${esc([x.counts || x.status, x.priority, "#" + x.number].filter(Boolean).join(" · "))}</div></button>`;
-  return `<main><div class="sec">${n.items.length ? "Tap one to lead" : "Nothing open to lead"}</div>${n.items.map(row).join("")}
+  return `<main><div class="sec">${n.items.length ? "Tap one to see it" : "Nothing open to lead"}</div>${n.items.map(row).join("")}
     ${n.stuck.length ? `<button class="back" data-stuck>${S.nextOpen ? "▾" : "▸"} Nothing to lead (${n.stuck.length})</button>` : ""}
     ${S.nextOpen ? n.stuck.map((x) => `<div class="card"><div class="ttl" style="color:var(--mute)">${esc(x.title)}</div><div class="meta">${esc(x.why)} · #${x.number}</div></div>`).join("")
       + `<button class="btn" data-groom>Groom the board</button>` : ""}</main>`;
+}
+
+// Next lead overview (kuchbhi#1444): what an epic holds before you start it
+async function loadOverview(x) {
+  S.ov = { key: x.key, title: x.title, line: x.line, state: "loading" }; S.view = "ov"; scrollTo(0, 0); render();
+  try {
+    const r = await fetch("/api/overview?key=" + encodeURIComponent(x.key), { cache: "no-store" }), j = await r.json();
+    if (S.ov?.key !== x.key) return;
+    S.ov = r.ok ? { ...S.ov, state: "ready", o: j } : { ...S.ov, state: "error", why: j.error || "The board did not load" };
+  } catch { if (S.ov?.key === x.key) S.ov = { ...S.ov, state: "error", why: "No connection to the Mac" }; }
+  render();
+}
+
+function overview(t) {
+  const v = S.ov, o = v.o;
+  const back = `<button class="back" data-back-next>‹ Next</button>`;
+  if (v.state === "loading") return `<main>${back}<div class="card"><div class="ttl">${esc(v.title)}</div><div class="meta">Reading the board…</div></div></main>`;
+  if (v.state === "error") return `<main>${back}<div class="empty">${esc(v.why)}</div><div class="acts"><button class="btn" data-ov-reload>Try again</button></div></main>`;
+  const pr = (p) => (p === "P0" || p === "P1" ? `<span class="st ${p === "P0" ? "red" : ""}">${esc(p)}</span> ` : "");
+  const row = (c) => `<div>${pr(c.priority)}#${c.number} ${esc(c.title)}${c.note ? `<div class="meta">${esc(c.note)}</div>` : ""}</div>`;
+  const goal = o.bodyError ? `<div class="q" style="color:var(--bad)">Could not read the description</div>` : o.goal ? `<div class="q">${esc(o.goal)}</div>` : "";
+  const start = !t ? `<div class="meta">Start the first task on the Mac; the phone starts new ones in the same folder.</div>`
+    : `<div class="acts"><button class="btn" data-back-next>Not now</button>${o.nothing ? `<button class="btn pri" data-groom>Groom the board</button>` : `<button class="btn pri" data-ov-start>Start lead</button>`}</div>
+       <div class="meta">Starts in ${esc(t.cwd)}</div>`;
+  return `<main>${back}
+    <div class="card"><div class="ttl">${esc(o.title)}</div><div class="meta">${esc([o.key, o.status, o.priority, o.epic ? `${o.count} cards` : "card"].filter(Boolean).join(" · "))}</div>${goal}
+      <div class="links"><a class="lk" href="${esc(o.url)}" target="_blank" rel="noopener">↗ Issue</a></div></div>
+    ${o.partial ? `<div class="card"><div class="q" style="color:var(--bad)">${esc(o.partial)}</div></div>` : ""}
+    ${o.nothing ? `<div class="card"><div class="q" style="color:var(--bad)">Nothing to lead: ${esc(o.nothing)}.</div></div>` : ""}
+    ${o.waiting.length ? `<div class="card need"><div class="sec" style="margin:0 0 6px;color:var(--accent)">Waiting on you · ${o.waiting.length}</div>${o.waiting.map(row).join("")}</div>` : ""}
+    ${o.groups.map((g) => `<div class="card"><div class="sec" style="margin:0 0 6px">${esc(g.status)} · ${g.cards.length}</div>${g.cards.map(row).join("")}</div>`).join("")}
+    ${o.epic && o.done ? `<div class="meta">${o.done} of ${o.count} cards closed</div>` : ""}
+    ${o.finish || o.epic ? `<div class="card"><div class="sec" style="margin:0 0 6px">Finish line</div><div class="meta">${esc(o.finish ?? "No finish line in the epic")}</div></div>` : ""}
+    ${start}</main>`;
 }
 
 function newTask(t) {
@@ -246,8 +280,9 @@ function render() {
   const t = task(), c = card(), here = S.view + "/" + S.card, keep = S.boxFor === here ? document.getElementById("box")?.value : null;
   if ((S.view === "card" || S.view === "screen") && !c) { S.view = "board"; S.card = null; }
   if (S.view === "land" && !landAsk()) { S.view = "board"; S.land = null; }
-  const body = { card: () => detail(t, c), screen: () => screen(c), lead: () => lead(t), next, new: () => newTask(t), land: () => landDetail(landAsk()) }[S.view]?.() ?? board(t);
-  const tab = ["lead", "next"].includes(S.view) ? S.view : "board";
+  if (S.view === "ov" && !S.ov) S.view = "next";
+  const body = { card: () => detail(t, c), screen: () => screen(c), lead: () => lead(t), next, new: () => newTask(t), land: () => landDetail(landAsk()), ov: () => overview(t) }[S.view]?.() ?? board(t);
+  const tab = S.view === "ov" ? "next" : ["lead", "next"].includes(S.view) ? S.view : "board";
   app.innerHTML = header(t) + body + `<nav>${[["board", "▤", "Board"], ["lead", "◎", "Lead"], ["next", "⌕", "Next"]]
     .map(([v, i, l]) => `<button class="${tab === v ? "on" : ""}" data-nav="${v}"><b>${i}</b>${l}</button>`).join("")}</nav>`;
   const box = document.getElementById("box"); if (box && keep != null) box.value = keep; S.boxFor = S.view + "/" + S.card;
@@ -274,7 +309,10 @@ document.addEventListener("click", (e) => {
   if (d.nav) { S.view = d.nav; S.card = null; if (d.nav === "next" && S.next?.state !== "ready") loadNext(); return render(); }
   if ("nextReload" in d) return loadNext();
   if ("stuck" in d) { S.nextOpen = !S.nextOpen; return render(); }
-  if (d.pick) { S.draft = S.next.items[Number(d.pick)].line; S.view = "new"; return render(); }
+  if (d.pick) return loadOverview(S.next.items[Number(d.pick)]);
+  if ("backNext" in d) { S.ov = null; S.view = "next"; return render(); }
+  if ("ovReload" in d) return loadOverview(S.ov);
+  if ("ovStart" in d) return act({ action: "new", text: S.ov.o.line, cwd: t.cwd }, "Task started");
   if ("groom" in d) { S.draft = "groom the board"; S.view = "new"; return render(); }
   if (d.copy) return copy(d.copy);
   if ("new" in d) return text ? act({ action: "new", text, cwd: t.cwd }, "Task started") : toast("Write one line first", true);

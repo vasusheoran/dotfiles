@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, openOverlay, nextCommand, notify, theme, home } from "herdr";
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, landGates, land } from "./lib.js";
+import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, landGates, land, leadOverview, bodyParts, parkedLive } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000, MCP_MS = 120_000, LAND_MS = 30_000;
@@ -14,7 +14,7 @@ const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000, MCP_MS = 120_000, LAND_MS
 const LAND_HOOK = "workspace/vasu/homelab/scripts/claude-global/merge-green.sh";
 const sans = (size, color, text) => div().font_family(SANS).text_size(size).text_color(color).child(text);
 const mono = (size, color, text) => div().font_family(MONO).text_size(size).text_color(color).child(text);
-const FROM_KEY = "task-board.from", FOCUS_KEY = "task-board.focus";
+const FROM_KEY = "task-board.from", FOCUS_KEY = "task-board.focus", PARKED_KEY = "task-board.parked";
 const STATUS_ASK = "Status? Reply in at most 3 short lines: what is done, what you are doing, what is next.";
 const task = (args) => { const [cmd, argv] = cliArgv(args); return exec(cmd, argv); };
 const askCmd = (args) => exec("work", ["ask", ...args]);
@@ -36,6 +36,7 @@ export default class TaskBoard extends View {
     this.tasks = []; this.sel = null; this.prs = {}; this.why = {}; this.prev = {}; this.pending = {}; this.flash = ""; this.reply = null; this.err = "";
     this.newTask = InputState.new({ placeholder: "New task: one line, then ↵" });
     this.newTask.on("submit", (_e, c) => this.start(c));
+    try { this.parked = JSON.parse(localStorage.getItem(PARKED_KEY) ?? "null"); } catch { this.parked = null; }
     this.answer = InputState.new({ placeholder: "Type, then ↵" });
     // the lead's reply box is always open: Enter answers its open question, else sends it a message
     this.leadInput = InputState.new({ placeholder: "Tell the lead, then ↵" });
@@ -64,7 +65,8 @@ export default class TaskBoard extends View {
     if (r?.code !== 0) { this.err = String(r?.stderr ?? "").trim().split("\n").pop() || "work task ls failed"; return cx.notify(); }
     try { const all = JSON.parse(r.stdout); this.stopped = all.filter((t) => t.state === "stopped"); this.closed = closedTasks([...(this.archive ?? []), ...this.stopped]);
       if (this.sel && all.every((t) => t.id !== this.sel || t.state !== "open") && !this.closed.some((t) => t.id === this.sel)) this.closedAt = 0; // just closed: read the archive now
-      this.tasks = all.filter((t) => t.state === "open").sort((a, b) => String(b.created).localeCompare(String(a.created))); this.err = ""; }
+      this.tasks = all.filter((t) => t.state === "open").sort((a, b) => String(b.created).localeCompare(String(a.created))); this.err = "";
+      if (this.parked && !parkedLive(this.parked, this.tasks, this.board?.items)) this.setParked(null); }
     catch { this.err = "work task ls: not JSON"; }
     if (!this.tasks.some((t) => t.id === this.sel) && !(this.closed ?? []).some((t) => t.id === this.sel)) this.pickTask(this.tasks[0]?.id ?? null);
     this.keepLeads();
@@ -279,10 +281,11 @@ export default class TaskBoard extends View {
     }
   }
 
-  start(cx) {
-    const line = this.newTask.value().trim(); if (!line) return;
+  start(cx, given) {
+    const line = (given ?? this.newTask.value()).trim(); if (!line) return;
     const cwd = spaces().find((s) => s.active)?.folder ?? home();
-    this.newTask.set_value(""); this.flash = `starting: ${line}`;
+    if (!given) this.newTask.set_value("");
+    this.flash = `starting: ${line}`;
     task(["new", "--cwd", cwd, line]).then((r) => { this.flash = r?.code === 0 ? `started ${String(r.stdout).trim()}` : `not started: ${String(r?.stderr ?? "").trim()}`; if (r?.code === 0) this.pickTask(String(r.stdout).trim()); this.poll(cx); });
     cx.notify();
   }
@@ -319,28 +322,100 @@ export default class TaskBoard extends View {
   // Next lead: read the Zaksha board, offer what to lead next; a pick fills the new-task box to edit and start
   findNext(cx) {
     this.next = { state: "loading", items: [] }; cx.notify();
-    // the board's items, and each open epic's sub-issues so an epic with nothing left to do is not offered
-    Promise.all([
+    this.readBoard().then((b) => {
+      const { items, subs } = b;
+      this.next = items ? { state: "ready", items: nextLeads(items, this.tasks, subs), stuck: subs ? stuckEpics(items, this.tasks, subs) : [], open: false }
+        : { state: "error", items: [], stuck: [], why: b.why };
+      cx.notify();
+    });
+  }
+
+  // the board's items, and each open epic's sub-issues so an epic with nothing left to do is not offered; {why} when gh failed
+  readBoard() {
+    return Promise.all([
       exec("gh", ["project", "item-list", "1", "--owner", "zakshahq", "-L", "1000", "--format", "json"], { timeout: 60000 }),
       exec("gh", ["api", "graphql", "-f", `query=${EPICS_QUERY}`], { timeout: 60000 }).catch(() => null),
     ]).then(([r, e]) => {
-      try {
-        const items = JSON.parse(r.stdout).items;
-        let subs = null; try { subs = epicSubs(JSON.parse(e.stdout), "zakshahq/kuchbhi"); } catch {}
-        this.next = { state: "ready", items: nextLeads(items, this.tasks, subs), stuck: subs ? stuckEpics(items, this.tasks, subs) : [], open: false };
-      } catch { this.next = { state: "error", items: [], stuck: [], why: String(r?.stderr ?? "").trim().split("\n").pop() || "gh project item-list failed" }; }
+      let items; try { items = JSON.parse(r.stdout).items; } catch { return { why: String(r?.stderr ?? "").trim().split("\n").pop() || "gh project item-list failed" }; }
+      let subs = null; try { subs = epicSubs(JSON.parse(e.stdout), "zakshahq/kuchbhi"); } catch {}
+      return (this.board = { items, subs, at: Date.now() });
+    }).catch((err) => ({ why: `gh did not run: ${err}` }));
+  }
+
+  // Next lead overview (kuchbhi#1444): what an epic holds, before the owner starts it. The cards come from the board (read again
+  // when older than a minute), the goal and finish line from the issue body, which may arrive later or not at all.
+  openOverview(key, title, cx) {
+    this.ov = { key, title, state: "loading" }; cx.notify();
+    const [repo, n] = key.split("#"), mine = () => this.ov?.key === key;
+    const board = this.board && Date.now() - this.board.at < 60_000 ? Promise.resolve(this.board) : this.readBoard();
+    Promise.all([board, exec("work", ["ask", "pending", key]).catch(() => null)]).then(([b, a]) => {
+      if (!mine()) return;
+      const asks = String(a?.stdout ?? "").split("\n").flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
+      const o = b.items ? leadOverview(key, b.items, b.subs, { asks }) : null;
+      this.ov = o ? { ...this.ov, state: "ready", o } : { ...this.ov, state: "error", why: b.why ?? "not on the board any more" };
       cx.notify();
-    }).catch((err) => { this.next = { state: "error", items: [], stuck: [], why: `gh did not run: ${err}` }; cx.notify(); });
+    });
+    exec("gh", ["issue", "view", n, "-R", repo, "--json", "body"], { timeout: 60000 }).catch(() => null).then((r) => {
+      if (!mine()) return;
+      let body = null; try { body = r?.code === 0 ? JSON.parse(r.stdout).body : null; } catch {}
+      this.ov = { ...this.ov, ...bodyParts(body), bodyDone: true, bodyError: body === null }; cx.notify();
+    });
+  }
+
+  setParked(p) {
+    this.parked = p;
+    try { if (p) localStorage.setItem(PARKED_KEY, JSON.stringify(p)); else localStorage.removeItem(PARKED_KEY); } catch {}
+  }
+
+  // Not now: the overview parks as one row on top of the task list (a newer park replaces it)
+  parkOverview() { if (this.ov) this.setParked({ key: this.ov.key, title: this.ov.o?.title ?? this.ov.title }); this.ov = null; }
+
+  overview(t) {
+    const v = this.ov, o = v.o, cwd = spaces().find((s) => s.active)?.folder ?? home();
+    const row = (c) => v_flex().w_full().gap(1).child(h_flex().w_full().gap(8).items_center()
+        .child(mono(10, t.dim, `#${c.number}`).w(44).flex_none()).child(sans(12, t.foreground, c.title).flex_1().min_w(0).truncate())
+        .when(!!c.priority, (e) => e.child(mono(10, c.priority === "P0" ? t.blocked : c.priority === "P1" ? t.working : t.dim, c.priority).flex_none())))
+      .when(!!c.note, (e) => e.child(sans(11, t.muted, c.note).pl(52).w_full()));
+    const label = (text, color = t.dim) => sans(11, color, text).font_semibold();
+    const body = v_flex().id("ov:body").w_full().flex_1().min_h(0).overflow_y_scrollbar().px(14).py(12).gap(12)
+      .child(sans(12, v.bodyError ? t.blocked : t.muted, !v.bodyDone ? "Reading the description…" : v.bodyError ? "Could not read the description" : v.goal ?? "No description").w_full())
+      .when(v.state === "loading", (e) => e.child(sans(12, t.dim, "Reading the board…")))
+      .when(v.state === "error", (e) => e.child(h_flex().w_full().gap(8).items_center().child(sans(12, t.blocked, `Could not read the board: ${v.why}`).flex_1())
+        .child(this.btn(t, "ov:retry", "Try again", (cx) => { this.board = null; this.openOverview(v.key, v.title, cx); }))))
+      .when(!!o?.partial, (e) => e.child(sans(12, t.blocked, o.partial)))
+      .when(!!o?.nothing, (e) => e.child(sans(12, t.blocked, `Nothing to lead: ${o.nothing}.`)))
+      .when(!!o?.waiting.length, (e) => e.child(v_flex().w_full().gap(4).p(8).rounded(6).border_1().border_color(t.accent)
+        .child(label(`Waiting on you · ${o.waiting.length}`, t.accent)).children(o.waiting.map(row))))
+      .children((o?.groups ?? []).map((g) => v_flex().w_full().gap(4).child(label(`${g.status} · ${g.cards.length}`)).children(g.cards.map(row))))
+      .when(!!o?.epic && o.done > 0, (e) => e.child(sans(11, t.dim, `${o.done} of ${o.count} cards closed`)))
+      .when(!!v.bodyDone && (!!v.finish || !!o?.epic), (e) => e.child(v_flex().w_full().gap(2).p(8).rounded(6).border_1().border_dashed().border_color(t.border)
+        .child(label("Finish line")).child(sans(12, t.muted, v.finish ?? "No finish line in the epic").w_full())));
+    const go = o?.nothing ? this.btn(t, "ov:groom", "Groom the board", (cx) => { this.ov = null; this.start(cx, "groom the board"); }, true)
+      : this.btn(t, "ov:start", "Start lead", (cx) => { const line = o?.line ?? `${v.title} (${v.key})`; if (this.parked?.key === v.key) this.setParked(null); this.ov = null; this.start(cx, line); }, true);
+    const panel = v_flex().id("ov").w(560).max_h(620).rounded(10).border_1().border_color(t.accent).bg(t.chrome).shadow_lg()
+      .on_click((_e, cx) => cx.stop_propagation())
+      .child(h_flex().w_full().flex_none().gap(8).items_start().px(14).py(12).border_b(1).border_color(t.border)
+        .child(v_flex().flex_1().min_w(0).gap(2).child(sans(14, t.foreground, o?.title ?? v.title).font_semibold().w_full())
+          .child(mono(10, t.dim, [v.key, o?.status, o?.priority, o?.epic ? `${o.count} cards` : o ? "card" : ""].filter(Boolean).join(" · "))))
+        .when(!!o?.url, (e) => e.child(this.btn(t, "ov:issue", "↗ Issue", () => exec("open", [o.url]))))
+        .child(this.btn(t, "ov:park", "–", () => this.parkOverview())))
+      .child(body)
+      .child(h_flex().w_full().flex_none().gap(8).items_center().px(14).py(10).border_t(1).border_color(t.border)
+        .child(mono(10, t.dim, `Starts in ${cwd.replace(home(), "~")}`).flex_1().min_w(0).truncate())
+        .child(this.btn(t, "ov:later", "Not now", () => this.parkOverview())).child(go));
+    // a click outside the panel parks it, like Not now
+    return h_flex().id("ov:shade").absolute().inset_0().items_center().justify_center()
+      .on_click((_e, cx) => { this.parkOverview(); cx.notify(); }).child(panel);
   }
 
   nextList(t) {
     const n = this.next;
     return v_flex().id("next").w_full().px(10).pb(8).gap(4)
-      .child(h_flex().w_full().items_center().child(sans(11, t.dim, n.state === "loading" ? "Reading the board…" : n.state === "error" ? n.why : n.items.length ? "Pick one to lead" : "Nothing open to lead").flex_1())
+      .child(h_flex().w_full().items_center().child(sans(11, t.dim, n.state === "loading" ? "Reading the board…" : n.state === "error" ? n.why : n.items.length ? "Click one to see it" : "Nothing open to lead").flex_1())
         .child(this.btn(t, "next:close", "×", () => { this.next = null; })))
       .children(n.items.map((x, i) => v_flex().id(`next:${i}`).w_full().p(6).gap(2).rounded(5).border_1().border_color(t.border).bg(t.raised).cursor_pointer()
         .hover((s) => s.bg(t.hover))
-        .on_click((_e, cx) => { this.newTask.set_value(x.line); this.newTask.focus(); this.next = null; cx.notify(); })
+        .on_click((_e, cx) => this.openOverview(x.key, x.title, cx))
         .child(sans(12, t.foreground, x.title).w_full().max_h(34).overflow_hidden())
         .child(mono(10, t.dim, [x.counts || x.status, x.priority, `#${x.number}`].filter(Boolean).join(" · ")))))
       .when(n.stuck?.length > 0, (e) => e.child(div().id("stuck:fold").text_size(11).text_color(t.accent).cursor_pointer().pt(4)
@@ -420,7 +495,7 @@ export default class TaskBoard extends View {
       else if (this.landArm?.id === top.id && Date.now() - this.landArm.at < 3000) { this.landArm = null; this.landAsk(top, cx); }
       else { this.landArm = { id: top.id, at: Date.now() }; this.flash = `press L again to land: ${top.title}`; }
     }
-    else if (a === "escape") { if (this.next) this.next = null; else this.selId = null; }
+    else if (a === "escape") { if (this.ov) this.parkOverview(); else if (this.next) this.next = null; else this.selId = null; }
     else if (tk) this.cardKey(a, tk, cx);
     cx.notify();
   }
@@ -531,7 +606,11 @@ export default class TaskBoard extends View {
         .child(this.btn(t, "next", "Next lead", (cx) => this.findNext(cx))).child(fold))
       .when(!folded, (e) => e.child(div().px(10).pb(8).child(Input.new(this.newTask).w_full().h(30).px(8).rounded(6).border_1().border_color(t.border).bg(t.background).text_size(12))))
       .when(!folded && !!this.next, (e) => e.child(this.nextList(t)))
-      .child(v_flex().id("tasks").w_full().flex_1().min_h(0).overflow_y_scrollbar().children(this.tasks.map((x) => {
+      .child(v_flex().id("tasks").w_full().flex_1().min_h(0).overflow_y_scrollbar()
+        .when(!!this.parked && !folded, (e) => e.child(v_flex().id("parked").mx(8).my(4).px(8).py(6).gap(1).rounded(6).border_1().border_dashed().border_color(t.border)
+          .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.openOverview(this.parked.key, this.parked.title, cx))
+          .child(sans(12, t.muted, this.parked.title).w_full().truncate()).child(mono(10, t.accent, "not started · click to see it"))))
+        .children(this.tasks.map((x) => {
         const badge = taskBadge(Object.values(this.groups(x)).flat().map((c) => c.col)), dot = { needs: t.accent, stalled: t.blocked, working: t.working }[badge] ?? t.dim;
         return h_flex().id(`task:${x.id}`).w_full().px(folded ? 18 : 12).py(7).gap(8).items_center().cursor_pointer().when(x.id === this.sel, (e) => e.bg(t.selected))
           .on_click((_e, cx) => { this.pickTask(x.id); cx.notify(); })
@@ -546,8 +625,9 @@ export default class TaskBoard extends View {
       .when(!folded, (e) => e.child(sans(10, t.dim, "? keys").px(12).py(4)))
       .when(!folded && !!(this.flash || this.err), (e) => e.child(sans(11, this.err ? t.blocked : t.working, this.err || this.flash).px(12).py(6)));
     const landing = this.landStrip(t);
-    if (!tk) return this.keys(h_flex().size_full().bg(t.background).text_color(t.foreground).child(list).child(v_flex().flex_1().min_w(0).h_full()
-      .when(!!landing, (e) => e.child(landing)).child(div().p(20).child(sans(13, t.muted, this.err || "No open task. Type one on the left.")))));
+    if (!tk) return this.keys(h_flex().size_full().relative().bg(t.background).text_color(t.foreground).child(list).child(v_flex().flex_1().min_w(0).h_full()
+      .when(!!landing, (e) => e.child(landing)).child(div().p(20).child(sans(13, t.muted, this.err || "No open task. Type one on the left."))))
+      .when(!!this.ov, (e) => e.child(this.overview(t))));
     const g = this.groups(tk), lead = terms[tk.lead?.terminal], leadWhy = this.why[`${tk.id}/lead`]?.text ?? "";
     const header = v_flex().w_full().flex_none().px(14).py(10).gap(6).border_b(1).border_color(t.border)
       .child(h_flex().w_full().gap(8).items_center().child(sans(15, t.foreground, tk.line).font_semibold().flex_1().min_w(0).truncate())
@@ -566,6 +646,7 @@ export default class TaskBoard extends View {
       v_flex().id(`col:${k}`).flex_1().min_w(150).h_full().gap(6)
         .child(sans(11, k === "needs" && g[k].length ? t.accent : t.dim, `${label} ${g[k].length || ""}`).font_semibold())
         .child(v_flex().id(`col-body:${k}`).w_full().flex_1().min_h(0).gap(6).overflow_y_scrollbar().children(g[k].map((c) => this.card(t, tk, c))))));
-    return this.keys(h_flex().size_full().bg(t.background).text_color(t.foreground).child(list).child(v_flex().flex_1().min_w(0).h_full().when(!!landing, (e) => e.child(landing)).child(header).child(cols)));
+    return this.keys(h_flex().size_full().relative().bg(t.background).text_color(t.foreground).child(list).child(v_flex().flex_1().min_w(0).h_full().when(!!landing, (e) => e.child(landing)).child(header).child(cols))
+      .when(!!this.ov, (e) => e.child(this.overview(t))));
   }
 }

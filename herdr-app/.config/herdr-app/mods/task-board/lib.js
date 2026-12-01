@@ -177,7 +177,7 @@ export function nextLeads(items, tasks, subs = null, max = 10) {
     .map((i) => {
       const list = isEpic(i) ? subs?.[keyOf(i.content)] : null, t = list ? tally(items, list) : null;
       const counts = t ? COUNT_ORDER.slice(0, 2).map((s) => [t.open.filter((x) => x === s).length, s]).filter(([n]) => n).map(([n, s]) => `${n} ${s.toLowerCase()}`).join(" · ") : "";
-      return { number: i.content.number, title: i.content.title, status: i.status, priority: i.priority ?? "", counts,
+      return { key: keyOf(i.content), number: i.content.number, title: i.content.title, status: i.status, priority: i.priority ?? "", counts,
         line: `${i.content.title} (${i.content.repository}#${i.content.number})` };
     });
 }
@@ -194,6 +194,49 @@ export function stuckEpics(items, tasks, subs) {
         : t.open.length === 1 ? `1 card left, ${t.open[0]}` : t.words;
       return { number: i.content.number, title: i.content.title, why, line: `${i.content.title} (${keyOf(i.content)})` };
     });
+}
+
+// Next lead overview (kuchbhi#1444): what an epic (or a plain card) holds, from the board's items and the epic's sub-issues.
+// Waiting on you = cards in Needs answer plus open asks (`work ask pending <epic>`), never free-text notes. subs null = not loaded.
+const OV_GROUPS = ["Ready", "Next", "In progress", "Blocked", "Backlog", "Inbox"];
+export function leadOverview(key, items, subs, { asks = [] } = {}) {
+  const byKey = Object.fromEntries((items ?? []).filter((i) => i.content?.number).map((i) => [keyOf(i.content), i]));
+  const i = byKey[key]; if (!i) return null;
+  const epic = isEpic(i), list = epic ? subs?.[key] ?? null : null, open = (list ?? []).filter((x) => !x.closed && byKey[x.key]?.status !== "Done");
+  const card = (k, it) => ({ key: k, number: Number(k.split("#").pop()), title: it?.content.title ?? `#${k.split("#").pop()}`, priority: it?.priority ?? "",
+    ...(it?.status === "Blocked" && it.note ? { note: it.note } : {}) });
+  const waiting = open.filter((x) => byKey[x.key]?.status === "Needs answer").map((x) => card(x.key, byKey[x.key]));
+  const mine = new Set([key, ...open.map((x) => x.key)]);
+  for (const a of asks) {
+    const k = a.card ?? a.epic;
+    if (a.open && mine.has(k) && !waiting.some((w) => w.key === k)) waiting.push({ ...card(k, byKey[k]), title: a.title });
+  }
+  const statusOf = (x) => byKey[x.key]?.status ?? "Not on the board";
+  const rest = open.filter((x) => statusOf(x) !== "Needs answer"), seen = [...new Set(rest.map(statusOf))];
+  const groups = [...OV_GROUPS.filter((g) => seen.includes(g)), ...seen.filter((g) => !OV_GROUPS.includes(g))]
+    .map((status) => ({ status, cards: rest.filter((x) => statusOf(x) === status).map((x) => card(x.key, byKey[x.key])) }));
+  const live = rest.filter((x) => ["Ready", "In progress"].includes(statusOf(x))).length;
+  const nothing = !list ? null : !open.length ? `all ${list.length} cards closed` : live ? null : "only blocked, backlog or waiting cards left";
+  return { key, number: i.content.number, title: i.content.title, url: i.content.url, status: i.status ?? "", priority: i.priority ?? "", epic,
+    line: `${i.content.title} (${key})`, count: list?.length ?? 0, done: (list ?? []).length - open.length, waiting, groups, nothing,
+    partial: epic && !list ? "The card list did not load" : null };
+}
+
+// an issue body's goal (first paragraph that is not the finish line, headings dropped, at most 300 characters) and its
+// finish line ("Ends when" / "Done when"), copied as written
+const FINISH = /^\W*(ends|done) when\b/i;
+export function bodyParts(body) {
+  const paras = String(body ?? "").split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+  const flat = (p) => p.split("\n").map((l) => l.trim()).filter((l) => l && !/^#{1,6}\s/.test(l)).join(" ");
+  const finish = paras.find((p) => FINISH.test(p));
+  const goal = paras.filter((p) => p !== finish).map(flat).find(Boolean);
+  return { goal: goal ? goal.slice(0, 300) : null, finish: finish ? flat(finish) : null };
+}
+
+// the parked Next lead ({key, title}) while it is still worth showing: no task names it and the board does not show it Done
+export function parkedLive(parked, tasks, items) {
+  if (!parked || tasks.some((t) => t.line.includes(parked.key))) return null;
+  return items?.find((i) => i.content?.number && keyOf(i.content) === parked.key)?.status === "Done" ? null : parked;
 }
 
 // the epics GitHub search returned, each with its sub-issues keyed by repo#N
