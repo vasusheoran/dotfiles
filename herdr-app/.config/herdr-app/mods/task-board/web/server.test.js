@@ -27,9 +27,10 @@ before(async () => {
   mkdirSync(bin); mkdirSync(join(ws, "reels"), { recursive: true }); writeFileSync(join(ws, "reels", "r1.mp4"), "0123456789");
   writeFileSync(join(ws, "page.html"), "<script>fetch('/api/act')</script>"); writeFileSync(join(ws, "locked.txt"), "x"); chmodSync(join(ws, "locked.txt"), 0);
   const fake = (name, body) => { writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> "${log}"\n${body}\n`); chmodSync(join(bin, name), 0o755); };
-  fake("work", `case "$1 $2" in "task ls") cat "${join(dir, "tasks.json")}";; "ask open") cat "${join(dir, "asks.json")}";; esac; exit 0`);
+  fake("work", `case "$1 $2" in "task ls") cat "${join(dir, "tasks.json")}";; "ask open") cat "${join(dir, "asks.json")}";; "ask pending") cat "${join(dir, "pending.jsonl")}";; esac; exit 0`);
   fake("hc", `case "$1" in ls) echo '{"terminals":[{"address":"t1","name":"device-apps-lead","state":"live","status":"idle"},{"address":"t2","name":"device-apps-c2","state":"live","status":"working"}]}';; read) echo "screen of $2";; esac`);
-  fake("gh", `case "$1 $2" in "project item-list") cat "${join(dir, "items.json")}";; "api graphql") cat "${join(dir, "epics.json")}";; "pr view") cat "${join(dir, "pr.json")}";; esac`);
+  fake("gh", `case "$1 $2" in "project item-list") cat "${join(dir, "items.json")}";; "api graphql") cat "${join(dir, "epics.json")}";; "pr view") cat "${join(dir, "pr.json")}";; "issue view") [ "$3" = 11 ] && printf %s '{"body":"Sort the categories.\\n\\nEnds when #12 is closed."}' || exit 1;; esac`);
+  writeFileSync(join(dir, "pending.jsonl"), JSON.stringify({ card: "zakshahq/kuchbhi#12", title: "Which list first?", open: true }) + "\n");
   writeFileSync(join(dir, "asks.json"), JSON.stringify(ASKS));
   writeFileSync(join(dir, "pr.json"), JSON.stringify({ state: "OPEN", headRefOid: H, statusCheckRollup: [{ conclusion: "SUCCESS" }] }));
   const hook = join(dir, "workspace/vasu/homelab/scripts/claude-global"); mkdirSync(hook, { recursive: true });
@@ -211,4 +212,25 @@ test("Decline holds only an ask still waiting for the owner, and a body that is 
   assert.doesNotMatch(readFileSync(log, "utf8"), /ask answer/);
   const bad = await fetch(base + "/api/land", { method: "POST", headers: { "content-type": "application/json", origin: `http://${host}`, cookie }, body: "{not json" });
   assert.equal(bad.status, 400);
+});
+
+// Next lead overview on the phone (kuchbhi#1444)
+test("the overview of a Next item gives its cards by status, what waits on the owner, the goal and the finish line", async () => {
+  const cookie = await login();
+  const r = await fetch(base + "/api/overview?key=" + encodeURIComponent("zakshahq/kuchbhi#11"), { headers: { cookie } }), o = await r.json();
+  assert.equal(r.status, 200);
+  assert.deepEqual([o.title, o.epic, o.line], ["Epic 11: Filtering", true, "Epic 11: Filtering (zakshahq/kuchbhi#11)"]);
+  assert.deepEqual(o.groups, [], "the card with an open ask shows only under Waiting on you");
+  assert.deepEqual(o.waiting.map((w) => [w.number, w.title]), [[12, "Which list first?"]]);
+  assert.equal(o.nothing, null); assert.match(o.url, /^https:\/\/github\.com\//);
+  assert.deepEqual([o.goal, o.finish, o.bodyError], ["Sort the categories.", "Ends when #12 is closed.", false]);
+});
+
+test("when the body does not load the cards still show; an unknown or malformed key, or no session, is refused", async () => {
+  const cookie = await login();
+  const o = await (await fetch(base + "/api/overview?key=" + encodeURIComponent("zakshahq/kuchbhi#13"), { headers: { cookie } })).json();
+  assert.deepEqual([o.title, o.goal, o.bodyError, o.nothing], ["Epic 13: Old", null, true, "all 1 cards closed"]);
+  assert.equal((await fetch(base + "/api/overview?key=" + encodeURIComponent("zakshahq/kuchbhi#99"), { headers: { cookie } })).status, 404);
+  assert.equal((await fetch(base + "/api/overview?key=" + encodeURIComponent("-x; rm#1"), { headers: { cookie } })).status, 400);
+  assert.equal((await fetch(base + "/api/overview?key=" + encodeURIComponent("zakshahq/kuchbhi#11"))).status, 401);
 });

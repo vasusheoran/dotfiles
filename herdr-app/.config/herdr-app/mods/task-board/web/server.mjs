@@ -11,14 +11,14 @@ import { fileURLToPath } from "node:url";
 import { pipeline } from "node:stream";
 import { actArgs, safeFile, hashPass, checkPass, Sessions, originOk, peerOk, clientAddr, safeHref } from "./guard.js";
 import { columns, gateLinks, gateCommands, headline, lastAnswer, leadState, lastActivity, whyText, fullText, logPath,
-  nextLeads, stuckEpics, epicSubs, EPICS_QUERY, landView, landGates, land } from "../lib.js";
+  nextLeads, stuckEpics, epicSubs, EPICS_QUERY, landView, landGates, land, leadOverview, bodyParts } from "../lib.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const TYPES = { ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
   ".gif": "image/gif", ".svg": "image/svg+xml", ".html": "text/html; charset=utf-8", ".md": "text/plain; charset=utf-8", ".txt": "text/plain; charset=utf-8",
   ".json": "application/json", ".pdf": "application/pdf", ".log": "text/plain; charset=utf-8" };
 
-const run = (cmd, args, env) => new Promise((res) => execFile(cmd, args, { env, timeout: 60_000, maxBuffer: 16 << 20 }, (err, stdout, stderr) =>
+const run = (cmd, args, env, timeout = 60_000) => new Promise((res) => execFile(cmd, args, { env, timeout, maxBuffer: 16 << 20 }, (err, stdout, stderr) =>
   res({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stdout: String(stdout), stderr: String(stderr) })));
 
 function cookies(req) { return Object.fromEntries(String(req.headers.cookie ?? "").split(";").map((c) => c.trim().split("=")).filter((p) => p.length === 2)); }
@@ -109,6 +109,21 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
         let items; try { items = JSON.parse(r.stdout).items; } catch { return send(res, 502, { error: r.stderr.trim().split("\n").pop() || "gh project item-list failed" }); }
         let subs = null; try { subs = epicSubs(JSON.parse(e.stdout), "zakshahq/kuchbhi"); } catch {}
         return send(res, 200, { items: nextLeads(items, ts, subs), stuck: subs ? stuckEpics(items, ts, subs) : [] });
+      }
+      // the overview of one Next item (kuchbhi#1444): the board, the epic's sub-issues, the issue body and open asks, read fresh
+      if (req.method === "GET" && url.pathname === "/api/overview") {
+        const key = url.searchParams.get("key") ?? "", m = key.match(/^([\w.-]+\/[\w.-]+)#(\d+)$/);
+        if (!m) return send(res, 400, { error: "not an issue key" });
+        const [r, e, b, a] = await Promise.all([run("gh", ["project", "item-list", "1", "--owner", "zakshahq", "-L", "1000", "--format", "json"], env),
+          run("gh", ["api", "graphql", "-f", `query=${EPICS_QUERY}`], env), run("gh", ["issue", "view", m[2], "-R", m[1], "--json", "body"], env, 15_000),
+          run("work", ["ask", "pending", key], env, 30_000)]);
+        let items; try { items = JSON.parse(r.stdout).items; } catch { return send(res, 502, { error: r.stderr.trim().split("\n").pop() || "gh project item-list failed" }); }
+        let subs = null; try { subs = epicSubs(JSON.parse(e.stdout), "zakshahq/kuchbhi"); } catch {}
+        const asks = a.stdout.split("\n").flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
+        const o = leadOverview(key, items, subs, { asks });
+        if (!o) return send(res, 404, { error: "not on the board" });
+        let body = null; try { body = b.code === 0 ? JSON.parse(b.stdout).body : null; } catch {}
+        return send(res, 200, { ...o, url: safeHref(o.url), ...bodyParts(body), bodyError: body === null });
       }
       if (req.method === "GET" && url.pathname === "/api/screen") {
         const t = url.searchParams.get("t") ?? "", ts = await tasks();
