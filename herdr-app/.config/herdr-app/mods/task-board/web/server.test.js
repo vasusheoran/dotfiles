@@ -220,8 +220,9 @@ test("the overview of a Next item gives its cards by status, what waits on the o
   const r = await fetch(base + "/api/overview?key=" + encodeURIComponent("zakshahq/kuchbhi#11"), { headers: { cookie } }), o = await r.json();
   assert.equal(r.status, 200);
   assert.deepEqual([o.title, o.epic, o.line], ["Epic 11: Filtering", true, "Epic 11: Filtering (zakshahq/kuchbhi#11)"]);
-  assert.deepEqual(o.groups.map((g) => [g.status, g.cards.map((c) => c.number)]), [["Ready", [12]]]);
+  assert.deepEqual(o.groups, [], "the card with an open ask shows only under Waiting on you");
   assert.deepEqual(o.waiting.map((w) => [w.number, w.title]), [[12, "Which list first?"]]);
+  assert.equal(o.nothing, null); assert.match(o.url, /^https:\/\/github\.com\//);
   assert.deepEqual([o.goal, o.finish, o.bodyError], ["Sort the categories.", "Ends when #12 is closed.", false]);
 });
 

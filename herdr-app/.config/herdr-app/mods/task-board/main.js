@@ -324,8 +324,10 @@ export default class TaskBoard extends View {
     this.next = { state: "loading", items: [] }; cx.notify();
     this.readBoard().then((b) => {
       const { items, subs } = b;
-      this.next = items ? { state: "ready", items: nextLeads(items, this.tasks, subs), stuck: subs ? stuckEpics(items, this.tasks, subs) : [], open: false }
-        : { state: "error", items: [], stuck: [], why: b.why };
+      try {
+        this.next = items ? { state: "ready", items: nextLeads(items, this.tasks, subs), stuck: subs ? stuckEpics(items, this.tasks, subs) : [], open: false }
+          : { state: "error", items: [], stuck: [], why: b.why };
+      } catch (err) { this.next = { state: "error", items: [], stuck: [], why: String(err) }; }
       cx.notify();
     });
   }
@@ -342,13 +344,12 @@ export default class TaskBoard extends View {
     }).catch((err) => ({ why: `gh did not run: ${err}` }));
   }
 
-  // Next lead overview (kuchbhi#1444): what an epic holds, before the owner starts it. The cards come from the board (read again
-  // when older than a minute), the goal and finish line from the issue body, which may arrive later or not at all.
+  // Next lead overview (kuchbhi#1444): what an epic holds, before the owner starts it. The cards come from a fresh board read,
+  // the goal and finish line from the issue body, which may arrive later or not at all.
   openOverview(key, title, cx) {
     this.ov = { key, title, state: "loading" }; cx.notify();
     const [repo, n] = key.split("#"), mine = () => this.ov?.key === key;
-    const board = this.board && Date.now() - this.board.at < 60_000 ? Promise.resolve(this.board) : this.readBoard();
-    Promise.all([board, exec("work", ["ask", "pending", key]).catch(() => null)]).then(([b, a]) => {
+    Promise.all([this.readBoard(), exec("work", ["ask", "pending", key], { timeout: 30000 }).catch(() => null)]).then(([b, a]) => {
       if (!mine()) return;
       const asks = String(a?.stdout ?? "").split("\n").flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
       const o = b.items ? leadOverview(key, b.items, b.subs, { asks }) : null;
@@ -405,7 +406,7 @@ export default class TaskBoard extends View {
         .child(this.btn(t, "ov:later", "Not now", () => this.parkOverview())).child(go));
     // a click outside the panel parks it, like Not now
     return h_flex().id("ov:shade").absolute().inset_0().items_center().justify_center()
-      .on_click((_e, cx) => { this.parkOverview(); cx.notify(); }).child(panel);
+      .on_click((_e, cx) => { cx.stop_propagation(); this.parkOverview(); cx.notify(); }).child(panel);
   }
 
   nextList(t) {
@@ -479,7 +480,7 @@ export default class TaskBoard extends View {
 
   key(e, cx) {
     if (!this.h.is_focused()) { if (e.keystroke === "escape") { this.h.focus(); cx.stop_propagation(); cx.notify(); } return; }
-    const a = keyAction(e.keystroke); if (!a) return;
+    const a = keyAction(e.keystroke); if (!a || (this.ov && a !== "escape")) return;
     cx.stop_propagation();
     const tk = this.tasks.find((x) => x.id === this.sel), i = this.tasks.indexOf(tk);
     if (a === "next-task" || a === "prev-task") { const n = this.tasks[i + (a === "next-task" ? 1 : -1)]; if (n) this.pickTask(n.id); }

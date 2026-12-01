@@ -643,3 +643,18 @@ test("a card the board shows Done counts as closed even while GitHub still has i
   const o = leadOverview("z/k#1419", items, subs);
   assert.ok(!o.groups.some((g) => g.status === "Done")); assert.equal(o.done, 2); assert.equal(o.count, 9);
 });
+
+test("a card with an open ask shows once, under Waiting on you, and still counts as work to lead", () => {
+  const asks = [{ card: "z/k#1199", title: "Which token first?", open: true }, { card: "z/k#1166", title: "Bearer or key?", open: true }];
+  const o = leadOverview("z/k#1419", OV_ITEMS, OV_SUBS, { asks });
+  assert.ok(!o.groups.flatMap((g) => g.cards).some((c) => [1199, 1166].includes(c.number)));
+  assert.deepEqual(o.groups.map((g) => g.status), ["In progress", "Blocked", "Backlog", "Not on the board"]);
+  const items = OV_ITEMS.map((i) => (i.status === "In progress" ? { ...i, status: "Backlog" } : i));
+  assert.equal(leadOverview("z/k#1419", items, OV_SUBS, { asks }).nothing, null, "Ready cards with a question are still work");
+});
+
+test("a parked issue is not mistaken for a longer number that starts the same way", () => {
+  const parked = { key: "z/k#144", title: "Epic 9" };
+  assert.deepEqual(parkedLive(parked, [{ line: "Next overview (z/k#1444)" }], []), parked);
+  assert.equal(parkedLive(parked, [{ line: "Epic 9 (z/k#144). go" }], []), null);
+});

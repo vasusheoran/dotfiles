@@ -158,7 +158,8 @@ const STATUS_RANK = { "In progress": 0, Ready: 1, "Needs answer": 2 };
 const prio = (p) => (/^P\d$/.test(p ?? "") ? Number(p[1]) : 9);
 const keyOf = (c) => `${c.repository}#${c.number}`;
 const isEpic = (i) => /^Epic \d+:/.test(i.content?.title ?? "");
-const named = (tasks, c) => tasks.some((t) => t.line.includes(keyOf(c)) || t.line.includes(c.url));
+const hasKey = (line, key) => line.split(key).slice(1).some((after) => !/^\d/.test(after));
+const named = (tasks, c) => tasks.some((t) => hasKey(t.line, keyOf(c)) || hasKey(t.line, c.url));
 const rank = (i) => (isEpic(i) ? 1 : prio(i.priority) === 0 ? 0 : 2);
 const COUNT_ORDER = ["Ready", "In progress", "Blocked", "Backlog", "Needs answer"];
 function tally(items, list) {
@@ -211,11 +212,11 @@ export function leadOverview(key, items, subs, { asks = [] } = {}) {
     const k = a.card ?? a.epic;
     if (a.open && mine.has(k) && !waiting.some((w) => w.key === k)) waiting.push({ ...card(k, byKey[k]), title: a.title });
   }
-  const statusOf = (x) => byKey[x.key]?.status ?? "Not on the board";
-  const rest = open.filter((x) => statusOf(x) !== "Needs answer"), seen = [...new Set(rest.map(statusOf))];
+  const statusOf = (x) => byKey[x.key]?.status ?? "Not on the board", asked = new Set(waiting.map((w) => w.key));
+  const rest = open.filter((x) => statusOf(x) !== "Needs answer" && !asked.has(x.key)), seen = [...new Set(rest.map(statusOf))];
   const groups = [...OV_GROUPS.filter((g) => seen.includes(g)), ...seen.filter((g) => !OV_GROUPS.includes(g))]
     .map((status) => ({ status, cards: rest.filter((x) => statusOf(x) === status).map((x) => card(x.key, byKey[x.key])) }));
-  const live = rest.filter((x) => ["Ready", "In progress"].includes(statusOf(x))).length;
+  const live = open.filter((x) => ["Ready", "In progress"].includes(statusOf(x))).length;
   const nothing = !list ? null : !open.length ? `all ${list.length} cards closed` : live ? null : "only blocked, backlog or waiting cards left";
   return { key, number: i.content.number, title: i.content.title, url: i.content.url, status: i.status ?? "", priority: i.priority ?? "", epic,
     line: `${i.content.title} (${key})`, count: list?.length ?? 0, done: (list ?? []).length - open.length, waiting, groups, nothing,
@@ -235,7 +236,7 @@ export function bodyParts(body) {
 
 // the parked Next lead ({key, title}) while it is still worth showing: no task names it and the board does not show it Done
 export function parkedLive(parked, tasks, items) {
-  if (!parked || tasks.some((t) => t.line.includes(parked.key))) return null;
+  if (!parked || tasks.some((t) => hasKey(t.line, parked.key))) return null;
   return items?.find((i) => i.content?.number && keyOf(i.content) === parked.key)?.status === "Done" ? null : parked;
 }
 
