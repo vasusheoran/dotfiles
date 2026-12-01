@@ -158,7 +158,7 @@ const STATUS_RANK = { "In progress": 0, Ready: 1, "Needs answer": 2 };
 const prio = (p) => (/^P\d$/.test(p ?? "") ? Number(p[1]) : 9);
 const keyOf = (c) => `${c.repository}#${c.number}`;
 const isEpic = (i) => /^Epic \d+:/.test(i.content?.title ?? "");
-const hasKey = (line, key) => line.split(key).slice(1).some((after) => !/^\d/.test(after));
+const hasKey = (line, key) => !!key && line.split(key).slice(1).some((after) => !/^\d/.test(after));
 const named = (tasks, c) => tasks.some((t) => hasKey(t.line, keyOf(c)) || hasKey(t.line, c.url));
 const rank = (i) => (isEpic(i) ? 1 : prio(i.priority) === 0 ? 0 : 2);
 const COUNT_ORDER = ["Ready", "In progress", "Blocked", "Backlog", "Needs answer"];
