@@ -10,15 +10,16 @@ import { start } from "./server.mjs";
 import { hashPass } from "./guard.js";
 
 const dir = realpathSync(mkdtempSync(join(tmpdir(), "tbw-"))), bin = join(dir, "bin"), log = join(dir, "calls.log"), ws = join(dir, "ws");
-const TASKS = [{ id: "device-apps", line: "Device apps", cwd: ws, state: "open", finish: "Epic 12 done",
+const TASKS = [{ id: "device-apps", line: "Device apps (o/r#11)", cwd: ws, state: "open", finish: "Epic 12 done",
   lead: { terminal: "t1", session: "s-lead", gate: { kind: "finish", text: "Done when Epic 12 has only owner steps left.", at: "y#2" }, decisions: [] },
   cards: [{ id: "c2", title: "iOS 1.6.1", issue: "o/r#1207", state: "started", terminal: "t2", session: "s-c2",
     gate: { kind: "publish", text: "Submit iOS 1.6.1 to App Review? See https://github.com/o/r/issues/1296 and [x](javascript:alert(1)) and run `gh workflow run ios-release.yml`.", at: "x#1" }, pr: "javascript:alert(1)",
     decisions: [{ kind: "question", text: "Q?", answer: "test flight has 1.6.1", at: "2026-11-30T15:56:03Z" }] },
     { id: "c4", title: "Fuzz step", issue: "o/r#1431", state: "started", terminal: null, session: null,
-      gate: { kind: "pr", text: "Land PR #1431 on main? See https://github.com/o/r/pull/1431", at: "x#4" }, decisions: [] }] }];
+      gate: { kind: "pr", text: "Land PR #1431 on main? See https://github.com/o/r/pull/1431", at: "x#4" }, decisions: [] },
+    { id: "c5", title: "Stuck at a prompt", issue: "o/r#1440", state: "started", terminal: "t5", session: null, decisions: [] }] }];
 const H = "a".repeat(40);
-const ASKS = [{ id: "a-9", title: "Land the hook fix", why_you: "It changes a hook.", ts: "2026-12-01T08:00:00Z", state: "waiting", after_landing: ["roll stage"],
+const ASKS = [{ id: "a-9", epic: "o/r#11", title: "Land the hook fix", why_you: "It changes a hook.", ts: "2026-12-01T08:00:00Z", state: "waiting", after_landing: ["roll stage"],
   prs: [{ id: "a-9", repo: "o/r", pr: 7, head: H, key: null, progress: null, reason: null }] }];
 let srv, base, host;
 const verdict = (d, why = "ok") => JSON.stringify({ hookSpecificOutput: { permissionDecision: d, permissionDecisionReason: `merge-green: ${why}` } });
@@ -28,7 +29,7 @@ before(async () => {
   writeFileSync(join(ws, "page.html"), "<script>fetch('/api/act')</script>"); writeFileSync(join(ws, "locked.txt"), "x"); chmodSync(join(ws, "locked.txt"), 0);
   const fake = (name, body) => { writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> "${log}"\n${body}\n`); chmodSync(join(bin, name), 0o755); };
   fake("work", `case "$1 $2" in "task ls") cat "${join(dir, "tasks.json")}";; "ask open") cat "${join(dir, "asks.json")}";; "ask pending") cat "${join(dir, "pending.jsonl")}";; esac; exit 0`);
-  fake("hc", `case "$1" in ls) echo '{"terminals":[{"address":"t1","name":"device-apps-lead","state":"live","status":"idle"},{"address":"t2","name":"device-apps-c2","state":"live","status":"working"}]}';; read) echo "screen of $2";; esac`);
+  fake("hc", `case "$1" in ls) echo '{"terminals":[{"address":"t1","name":"device-apps-lead","state":"live","status":"idle"},{"address":"t2","name":"device-apps-c2","state":"live","status":"working"},{"address":"t5","name":"device-apps-c5","state":"live","status":"blocked"}]}';; read) echo "screen of $2";; esac`);
   fake("gh", `case "$1 $2" in "project item-list") cat "${join(dir, "items.json")}";; "api graphql") cat "${join(dir, "epics.json")}";; "pr view") cat "${join(dir, "pr.json")}";; "issue view") [ "$3" = 11 ] && printf %s '{"body":"Sort the categories.\\n\\nEnds when #12 is closed."}' || exit 1;; esac`);
   writeFileSync(join(dir, "pending.jsonl"), JSON.stringify({ card: "zakshahq/kuchbhi#12", title: "Which list first?", open: true }) + "\n");
   writeFileSync(join(dir, "asks.json"), JSON.stringify(ASKS));
@@ -233,4 +234,12 @@ test("when the body does not load the cards still show; an unknown or malformed 
   assert.equal((await fetch(base + "/api/overview?key=" + encodeURIComponent("zakshahq/kuchbhi#99"), { headers: { cookie } })).status, 404);
   assert.equal((await fetch(base + "/api/overview?key=" + encodeURIComponent("-x; rm#1"), { headers: { cookie } })).status, 400);
   assert.equal((await fetch(base + "/api/overview?key=" + encodeURIComponent("zakshahq/kuchbhi#11"))).status, 401);
+});
+
+// Needs you says what kind of ask each card is (kuchbhi#1451)
+test("each Needs-you card carries its kind, and a task lists the landing asks for its epic", async () => {
+  const s = await (await fetch(base + "/api/state", { headers: { cookie: await login() } })).json(), t = s.tasks[0];
+  assert.deepEqual(t.needs.map((c) => [c.id, c.kind]).sort(), [["c2", "approve"], ["c4", "land"], ["c5", "command"], ["lead", "approve"]]);
+  assert.deepEqual(t.lands, ["a-9"]);
+  assert.equal(s.land.asks[0].epic, "o/r#11");
 });

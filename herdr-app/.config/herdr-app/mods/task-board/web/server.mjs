@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { pipeline } from "node:stream";
 import { actArgs, safeFile, hashPass, checkPass, Sessions, originOk, peerOk, clientAddr, safeHref } from "./guard.js";
 import { columns, gateLinks, gateCommands, headline, lastAnswer, leadState, lastActivity, whyText, fullText, logPath,
-  nextLeads, stuckEpics, epicSubs, EPICS_QUERY, landView, landGates, land, leadOverview, bodyParts } from "../lib.js";
+  nextLeads, stuckEpics, epicSubs, EPICS_QUERY, landView, landGates, land, leadOverview, bodyParts, askKind, landFor } from "../lib.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const TYPES = { ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -66,8 +66,8 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
   };
 
   async function state() {
-    const [ts, tm] = await Promise.all([tasks(), terms()]);
-    return { at: Date.now(), land: { running: landing, last: landLast, asks: await landList(), gates: landGates(ts).map((g) => ({ task: g.task, line: g.line, card: g.card, title: g.title, headline: g.headline })) },
+    const [ts, tm] = await Promise.all([tasks(), terms()]), asks = await landList();
+    return { at: Date.now(), land: { running: landing, last: landLast, asks, gates: landGates(ts).map((g) => ({ task: g.task, line: g.line, card: g.card, title: g.title, headline: g.headline })) },
       tasks: await Promise.all(ts.map(async (t) => {
       const g = columns(t, { terms: tm, prs: {} });
       const gateOf = (x) => (x ? { kind: x.kind, text: x.text, at: x.at, headline: headline(x.text), links: gateLinks(x.text).map((l) => ({ label: l.label, href: safeHref(l.url) })).filter((l) => l.href), commands: gateCommands(x.text) } : null);
@@ -75,11 +75,11 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
         const words = c.id === "lead" ? null : await said(t.cwd, c.session);
         return { id: c.id, title: c.title, issue: c.issue ?? null, col: c.col, terminal: c.terminal ?? null, name: tm[c.terminal]?.name ?? null,
           now: words ? whyText(words, "") : "", lastAnswer: lastAnswer(c), note: c.note ?? null, pr: /^https:\/\//i.test(c.pr ?? "") ? c.pr : null,
-          gate: gateOf(c.gate) };
+          gate: gateOf(c.gate), kind: askKind(c) };
       };
       const lead = tm[t.lead?.terminal], leadSaid = await said(t.cwd, t.lead?.session);
       return { id: t.id, line: t.line, cwd: t.cwd, finish: t.finish || null, proposed: t.lead?.gate?.kind === "finish" ? t.lead.gate.text : null,
-        lead: { terminal: t.lead?.terminal ?? null, name: lead?.name ?? null, state: leadState(lead), message: leadSaid ? fullText(leadSaid) : "" },
+        lands: landFor(t.line, asks).map((a) => a.id), lead: { terminal: t.lead?.terminal ?? null, name: lead?.name ?? null, state: leadState(lead), message: leadSaid ? fullText(leadSaid) : "" },
         needs: await Promise.all(g.needs.map(card)), working: await Promise.all(g.working.map(card)),
         rest: await Promise.all([...g.review, ...g.queued, ...g.done].map(card)) };
     })) };

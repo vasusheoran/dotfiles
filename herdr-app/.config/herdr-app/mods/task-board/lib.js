@@ -331,7 +331,7 @@ export function landView(ask, views) {
   const prs = ask.prs.map((p) => { const ref = `${p.repo}#${p.pr}`, [status, why] = prStatus(p, views[ref]);
     return { ref, repo: p.repo, pr: p.pr, url: `https://github.com/${p.repo}/pull/${p.pr}`, status, why }; });
   const left = prs.filter((p) => p.status !== "landed" && p.status !== "held");
-  return { id: ask.id, title: ask.title, why: ask.why_you ?? "", ts: ask.ts, state: ask.state, after: ask.after_landing ?? [], prs,
+  return { id: ask.id, epic: ask.epic ?? null, title: ask.title, why: ask.why_you ?? "", ts: ask.ts, state: ask.state, after: ask.after_landing ?? [], prs,
     landable: left.length > 0 && left.every((p) => ["ready", "failed"].includes(p.status)) };
 }
 
@@ -339,6 +339,18 @@ export function landView(ask, views) {
 const LAND_KINDS = ["pr", "hooks"];
 export const landGates = (tasks) => tasks.flatMap((t) => (t.cards ?? []).filter((c) => LAND_KINDS.includes(c.gate?.kind))
   .map((c) => ({ task: t.id, line: t.line, card: c.id, title: c.title, gate: c.gate, headline: headline(c.gate.text), links: gateLinks(c.gate.text) })));
+
+// what a Needs-you card asks of the owner (kuchbhi#1451): land a PR, answer a prompt in its terminal (no gate: column() put it in
+// Needs because the terminal is blocked, often a command to approve), answer a question, or approve anything else
+export function askKind(c) {
+  if (c.col !== "needs") return null;
+  if (!c.gate) return "command";
+  return LAND_KINDS.includes(c.gate.kind) ? "land" : c.gate.kind === "question" ? "question" : "approve";
+}
+export const KIND_LABEL = { land: "⇡ Land", command: "⌘ Command", question: "? Question", approve: "✓ Approve" };
+
+// the landing asks that show in a task's Needs you: those whose epic the task's line names
+export const landFor = (line, asks) => asks.filter((a) => hasKey(String(line ?? ""), a.epic));
 
 // the PRs Land lands, in the batch's order: not landed, not held
 export const landSteps = (ask, views) => ask.prs.filter((p) => !["landed", "held"].includes(prStatus(p, views[`${p.repo}#${p.pr}`])[0]));

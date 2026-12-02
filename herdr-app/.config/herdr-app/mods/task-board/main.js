@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, openOverlay, nextCommand, notify, theme, home } from "herdr";
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, landGates, land, leadOverview, bodyParts, parkedLive } from "./lib.js";
+import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, landGates, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000, MCP_MS = 120_000, LAND_MS = 30_000;
@@ -208,7 +208,29 @@ export default class TaskBoard extends View {
   }
 
   // Decline: Hold, with the reason typed in the reply box
-  declineLand(a) { this.reply = { land: a.id, title: a.title }; this.answer.focus(); }
+  declineLand(a, where) { this.reply = { land: a.id, title: a.title, where }; this.answer.focus(); }
+
+  // a kind badge: what a Needs-you card asks of the owner (kuchbhi#1451)
+  kindBadge(t, kind, extra = "") {
+    const ink = { land: t.working, command: t.blocked, question: t.accent }[kind] ?? t.muted;
+    return h_flex().flex_none().px(5).rounded(4).border_1().border_color(ink).child(mono(10, ink, `${KIND_LABEL[kind]}${extra}`).font_semibold());
+  }
+
+  // one landing ask, in the Ready to land strip (where "strip") or in its task's Needs you (where "needs")
+  landCard(t, a, v, where) {
+    const id = `${where}:land:${a.id}`;
+    return v_flex().id(id).w_full().flex_none().p(8).gap(4).rounded(7).border_1().border_color(v.landable ? t.working : t.blocked).bg(t.raised)
+      .when(where === "needs", (e) => e.child(h_flex().child(this.kindBadge(t, "land", v.prs.length > 1 ? ` · ${v.prs.length} PRs` : ""))))
+      .child(h_flex().w_full().gap(8).child(sans(12, t.foreground, v.title).font_semibold().flex_1().min_w(0).truncate()).child(mono(10, t.dim, ago(v.ts, Date.now())).flex_none()))
+      .when(!!v.why, (e) => e.child(sans(11, t.muted, `Why you: ${v.why}`).w_full().truncate()))
+      .children(v.prs.map((p) => h_flex().w_full().gap(6).child(mono(10, { ready: t.working, landed: t.dim, held: t.dim, moved: t.accent }[p.status] ?? t.blocked, p.ref).flex_none()).child(sans(11, t.muted, p.why).flex_1().min_w(0).truncate())))
+      .when(v.after.length > 0, (e) => e.child(sans(11, t.dim, `After landing: ${v.after.join("; ")}`).w_full().truncate()))
+      .child(h_flex().w_full().flex_wrap().gap(4)
+        .when(v.landable, (e) => e.child(this.btn(t, `${id}:go`, this.landing === a.id ? "Landing…" : "Land", (cx) => this.landAsk(a, cx), true)))
+        .when(a.state === "waiting", (e) => e.child(this.btn(t, `${id}:no`, "Decline", () => this.declineLand(a, where))))
+        .children(v.prs.filter((p) => p.status !== "landed").map((p) => this.btn(t, `${id}:pr${p.pr}`, `↗ ${p.ref}`, () => exec("open", [p.url])))))
+      .when(this.reply?.land === a.id && this.reply?.where === where, (e) => e.child(sans(11, t.accent, "Why hold it? Type, then ↵")).child(this.replyBox(t)));
+  }
 
   landStrip(t) {
     const views = (this.land ?? []).map((a) => [a, landView(a, this.landViews ?? {})]), ready = views.filter(([, v]) => v.landable);
@@ -220,16 +242,7 @@ export default class TaskBoard extends View {
         .when(ready.length > 1 && !this.landing, (e) => e.child(this.btn(t, "land:all", `Land all ${ready.length}`, async (cx) => {
           for (const [a] of ready) { await this.landAsk(a, cx); if (!/^landed/.test(this.flash)) break; } }, true))))
       .when(!!this.landErr, (e) => e.child(sans(11, t.blocked, this.landErr)))
-      .children(views.map(([a, v]) => v_flex().id(`land:${a.id}`).w_full().p(8).gap(4).rounded(7).border_1().border_color(v.landable ? t.working : t.blocked).bg(t.raised)
-        .child(h_flex().w_full().gap(8).child(sans(12, t.foreground, v.title).font_semibold().flex_1().min_w(0).truncate()).child(mono(10, t.dim, ago(v.ts, Date.now())).flex_none()))
-        .when(!!v.why, (e) => e.child(sans(11, t.muted, `Why you: ${v.why}`).w_full().truncate()))
-        .children(v.prs.map((p) => h_flex().w_full().gap(6).child(mono(10, { ready: t.working, landed: t.dim, held: t.dim, moved: t.accent }[p.status] ?? t.blocked, p.ref).flex_none()).child(sans(11, t.muted, p.why).flex_1().min_w(0).truncate())))
-        .when(v.after.length > 0, (e) => e.child(sans(11, t.dim, `After landing: ${v.after.join("; ")}`).w_full().truncate()))
-        .child(h_flex().w_full().gap(4)
-          .when(v.landable, (e) => e.child(this.btn(t, `land:${a.id}:go`, this.landing === a.id ? "Landing…" : "Land", (cx) => this.landAsk(a, cx), true)))
-          .when(a.state === "waiting", (e) => e.child(this.btn(t, `land:${a.id}:no`, "Decline", () => this.declineLand(a))))
-          .children(v.prs.filter((p) => p.status !== "landed").map((p) => this.btn(t, `land:${a.id}:pr${p.pr}`, `↗ ${p.ref}`, () => exec("open", [p.url])))))
-        .when(this.reply?.land === a.id, (e) => e.child(sans(11, t.accent, "Why hold it? Type, then ↵")).child(this.replyBox(t)))))
+      .children(views.map(([a, v]) => this.landCard(t, a, v, "strip")))
       // a card's own landing gate: Approve tells the card, and its lead lands the PR through the hook as usual
       .children(gates.map((x) => {
         const key = `${x.task}/${x.card}`, tk = this.tasks.find((y) => y.id === x.task), c = tk?.cards.find((y) => y.id === x.card);
@@ -561,7 +574,8 @@ export default class TaskBoard extends View {
     const replying = c.id !== "lead" && this.reply?.task === tk.id && this.reply?.card === c.id, open = !!this.expanded?.[key], links = gateLinks(g?.text), long = !!g && headline(g.text) !== g.text.trim();
     const acts = [];
     if (tk.state !== "open") return this.closedCard(t, tk, c, tag);
-    if (c.terminal) acts.push(this.btn(t, `${key}:peek`, "Peek", () => run("terminal.peek", { terminal: c.terminal })));
+    const kind = askKind(c);
+    if (c.terminal) acts.push(this.btn(t, `${key}:peek`, "Peek", () => run("terminal.peek", { terminal: c.terminal }), kind === "command"));
     if (c.col === "queued") acts.push(this.btn(t, `${key}:start`, "Start now", (cx) => this.act(["card", "start", tk.id, c.id], `started ${c.id}`, cx)));
     if (g && !q) { acts.push(this.btn(t, `${key}:ok`, "Approve", (cx) => this.decide(key, "approve", tk, c, g, cx), true));
       acts.push(this.btn(t, `${key}:no`, "Decline", (cx) => this.decide(key, "decline", tk, c, g, cx))); }
@@ -570,7 +584,9 @@ export default class TaskBoard extends View {
     const box = g ? this.inputs?.[key] : null;
     const picked = this.selKey === key;
     return v_flex().id(key).w_full().flex_none().p(8).gap(4).rounded(7).border_1().border_color(picked ? t.foreground : c.col === "needs" ? t.accent : t.border).bg(picked ? t.selected : t.raised)
+      .when(!!kind, (e) => e.child(h_flex().child(this.kindBadge(t, kind))))
       .child(sans(12, t.foreground, c.title).font_semibold().w_full().max_h(34).overflow_hidden())
+      .when(kind === "command", (e) => e.child(sans(12, t.foreground, "Waiting at a prompt in its terminal, often a command to approve. Peek to answer it.").w_full()))
       .child(h_flex().w_full().gap(6).child(mono(10, t.dim, tag).flex_1().min_w(0).truncate()).when(c.col === "working", (e) => e.child(mono(10, t.dim, ago(c.created, Date.now())).flex_none())))
       .when(!!g && !!lastAnswer(c), (e) => e.child(sans(11, t.dim, lastAnswer(c)).w_full().truncate()))
       .when(!!g, (e) => e.child(sans(12, t.foreground, `${g.kind}: ${open ? g.text : headline(g.text)}`).w_full()))
@@ -643,10 +659,14 @@ export default class TaskBoard extends View {
         }))))
       .child(shut ? this.closedStrip(t, tk) : this.leadStrip(t, tk, lead, leadWhy));
     this.selKey = this.selId && this.selId !== "@lead" ? `${tk.id}/${this.selId}` : null;
-    const cols = h_flex().w_full().flex_1().min_h(0).gap(8).p(10).items_start().children(COLUMNS.map(([k, label]) =>
-      v_flex().id(`col:${k}`).flex_1().min_w(150).h_full().gap(6)
-        .child(sans(11, k === "needs" && g[k].length ? t.accent : t.dim, `${label} ${g[k].length || ""}`).font_semibold())
-        .child(v_flex().id(`col-body:${k}`).w_full().flex_1().min_h(0).gap(6).overflow_y_scrollbar().children(g[k].map((c) => this.card(t, tk, c))))));
+    const lands = landFor(tk.line, this.land ?? []).map((a) => [a, landView(a, this.landViews ?? {})]);
+    const cols = h_flex().w_full().flex_1().min_h(0).gap(8).p(10).items_start().children(COLUMNS.map(([k, label]) => {
+      const extra = k === "needs" ? lands : [], n = g[k].length + extra.length;
+      return v_flex().id(`col:${k}`).flex_1().min_w(150).h_full().gap(6)
+        .child(sans(11, k === "needs" && n ? t.accent : t.dim, `${label} ${n || ""}`).font_semibold())
+        .child(v_flex().id(`col-body:${k}`).w_full().flex_1().min_h(0).gap(6).overflow_y_scrollbar()
+          .children(extra.map(([a, v]) => this.landCard(t, a, v, "needs"))).children(g[k].map((c) => this.card(t, tk, c))));
+    }));
     return this.keys(h_flex().size_full().relative().bg(t.background).text_color(t.foreground).child(list).child(v_flex().flex_1().min_w(0).h_full().when(!!landing, (e) => e.child(landing)).child(header).child(cols))
       .when(!!this.ov, (e) => e.child(this.overview(t))));
   }
