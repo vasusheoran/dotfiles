@@ -22,7 +22,8 @@ header{position:sticky;top:0;z-index:2;background:var(--bg);padding:10px 16px 8p
 main{padding:10px 12px 20px;display:flex;flex-direction:column;gap:10px}
 .sec{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);margin:8px 4px 0}
 .card{display:block;background:var(--pane);border:1px solid var(--line);border-radius:14px;padding:12px 14px;width:100%;text-align:left;color:var(--fg);font:inherit}
-.card.need{border-color:var(--accent)}.card.land{border-color:var(--ok)}.sec.land{color:var(--ok)}
+.card.need{border-color:var(--accent)}.kind{display:inline-block;font-size:11px;font-weight:600;padding:1px 6px;border:1px solid;border-radius:5px;margin-bottom:6px}
+.kind.land{color:var(--ok)}.kind.command{color:var(--bad)}.kind.question{color:var(--accent)}.kind.approve{color:var(--dim)}.card.land{border-color:var(--ok)}.sec.land{color:var(--ok)}
 .prs{margin-top:10px;display:flex;flex-direction:column;gap:8px}.pr{display:flex;flex-direction:column;align-items:flex-start;gap:4px}.pr .meta{margin:0 2px}
 .st{font-size:12px;font-weight:600;color:var(--warn)}.st.ready,.st.landed{color:var(--ok)}.st.red,.st.closed,.st.failed{color:var(--bad)}
 .btn.go{background:var(--ok);color:#111;font-weight:600}
@@ -110,18 +111,23 @@ function copy(text) {
 function header(t) {
   const age = S.at ? Math.round((Date.now() - S.at) / 1000) : null;
   const goal = !t ? "" : t.finish ? "Goal agreed · " + t.finish : t.proposed ? "Goal proposed, needs your OK" : "The lead is writing a goal";
-  const chips = (S.data?.tasks ?? []).map((x) => `<button class="chip${x.id === S.task ? " on" : ""}" data-task="${esc(x.id)}">${esc(x.line.length > 28 ? x.line.slice(0, 27) + "…" : x.line)}${x.needs.length ? `<span class="n">${x.needs.length}</span>` : ""}</button>`).join("");
+  const chips = (S.data?.tasks ?? []).map((x) => `<button class="chip${x.id === S.task ? " on" : ""}" data-task="${esc(x.id)}">${esc(x.line.length > 28 ? x.line.slice(0, 27) + "…" : x.line)}${x.needs.length + (x.lands?.length ?? 0) ? `<span class="n">${x.needs.length + (x.lands?.length ?? 0)}</span>` : ""}</button>`).join("");
   return `<header><div class="hrow"><div class="htitle">${esc(t?.line ?? "Tasks")}</div>
       <span class="stamp${age != null && age > 30 ? " stale" : ""}">${age == null ? "" : age < 5 ? "now" : age < 120 ? age + "s ago" : Math.round(age / 60) + "m ago"}</span>
       <button class="lk" data-refresh>Refresh</button></div>
     ${t ? `<div class="goal">${esc(goal)}</div>` : ""}<div class="chips">${chips}<button class="chip${S.view === "new" ? " on" : ""}" data-nav="new">+ New</button></div></header>`;
 }
 
+// what a Needs-you card asks of the owner (kuchbhi#1451)
+const KINDS = { land: "⇡ Land", command: "⌘ Command", question: "? Question", approve: "✓ Approve" };
+const COMMAND = "Waiting at a prompt in its terminal, often a command to approve. Answer it on the Mac.";
+const kindBadge = (kind, extra = "") => (KINDS[kind] ? `<div><span class="kind ${kind}">${KINDS[kind]}${esc(extra)}</span></div>` : "");
+
 function cardRow(c, need) {
   const meta = [c.id === "lead" ? null : c.id, c.issue, c.col === "stalled" ? "quiet" : null, c.lastAnswer].filter(Boolean).join(" · ");
-  return `<button class="card${need ? " need" : ""}" data-card="${esc(c.id)}"><div class="ttl">${esc(c.title)}</div>
+  return `<button class="card${need ? " need" : ""}" data-card="${esc(c.id)}">${need ? kindBadge(c.kind) : ""}<div class="ttl">${esc(c.title)}</div>
     ${meta ? `<div class="meta">${esc(meta)}</div>` : ""}
-    ${c.gate ? `<div class="q">${esc(c.gate.kind)}: ${esc(c.gate.headline)}</div>` : c.now ? `<div class="now">Now · ${esc(c.now)}</div>` : ""}</button>`;
+    ${c.gate ? `<div class="q">${esc(c.gate.kind)}: ${esc(c.gate.headline)}</div>` : c.kind === "command" ? `<div class="q">${COMMAND}</div>` : c.now ? `<div class="now">Now · ${esc(c.now)}</div>` : ""}</button>`;
 }
 
 // Ready to land (kuchbhi#1435), across all tasks: the owner's landing asks, then cards whose gate lands a PR
@@ -129,12 +135,16 @@ const landAsk = () => S.data?.land?.asks.find((a) => a.id === S.land);
 function landRows() {
   const l = S.data?.land ?? { asks: [], gates: [] }, n = l.asks.length + l.gates.length;
   if (!n) return "";
-  const ask = (a) => `<button class="card land" data-land="${esc(a.id)}"><div class="ttl">${esc(a.title)}</div>
-    <div class="meta">${esc(a.prs.map((p) => `${p.ref} ${p.status}`).join(" · "))}</div>
-    <div class="q">${a.landable ? "Ready: tap to land" : esc(a.prs.find((p) => !["ready", "landed", "held"].includes(p.status))?.why ?? "")}</div></button>`;
   const gate = (g) => `<button class="card land" data-gate="${esc(g.task)}" data-gate-card="${esc(g.card)}"><div class="ttl">${esc(g.title)}</div>
     <div class="meta">${esc(g.line)} · ${esc(g.card)}</div><div class="q">${esc(g.headline)}</div></button>`;
-  return `<div class="sec land">Ready to land · ${n}${l.running ? " · landing…" : ""}</div>${l.asks.map(ask).join("")}${l.gates.map(gate).join("")}`;
+  return `<div class="sec land">Ready to land · ${n}${l.running ? " · landing…" : ""}</div>${l.asks.map((a) => landRow(a)).join("")}${l.gates.map(gate).join("")}`;
+}
+
+// one landing ask: in Ready to land, or with its kind badge in its task's Needs you
+function landRow(a, need) {
+  return `<button class="card land" data-land="${esc(a.id)}">${need ? kindBadge("land", a.prs.length > 1 ? ` · ${a.prs.length} PRs` : "") : ""}<div class="ttl">${esc(a.title)}</div>
+    <div class="meta">${esc(a.prs.map((p) => `${p.ref} ${p.status}`).join(" · "))}</div>
+    <div class="q">${a.landable ? "Ready: tap to land" : esc(a.prs.find((p) => !["ready", "landed", "held"].includes(p.status))?.why ?? "")}</div></button>`;
 }
 
 function landDetail(a) {
@@ -164,9 +174,9 @@ async function landPost(body) {
 function board(t) {
   if (!t) return `<main>${landRows()}<div class="empty">${S.data ? "No open task. Start one with + New or from Next." : "Loading…"}</div></main>`;
   const sec = (name, list, need) => (list.length ? `<div class="sec">${name} · ${list.length}</div>${list.map((c) => cardRow(c, need)).join("")}` : "");
-  // a card whose gate lands a PR shows once, in Ready to land
-  const gated = new Set((S.data?.land?.gates ?? []).filter((g) => g.task === t.id).map((g) => g.card)), needs = t.needs.filter((c) => !gated.has(c.id));
-  return `<main>${landRows()}${needs.length ? sec("Needs you", needs, true) : `<div class="sec">Nothing else needs you</div>`}
+  // Needs you also lists the landing asks for this task's epic, and keeps cards whose gate lands a PR
+  const lands = (S.data?.land?.asks ?? []).filter((a) => (t.lands ?? []).includes(a.id)), n = lands.length + t.needs.length;
+  return `<main>${landRows()}${n ? `<div class="sec">Needs you · ${n}</div>${lands.map((a) => landRow(a, true)).join("")}${t.needs.map((c) => cardRow(c, true)).join("")}` : `<div class="sec">Nothing else needs you</div>`}
     ${sec("Working", t.working)}${sec("The rest", t.rest)}</main>`;
 }
 
@@ -182,7 +192,7 @@ function detail(t, c) {
   const hint = g ? (q ? "Your answer" : "A note for Approve, a reason for Decline, or a question") : "Tell this session something";
   return `<main><button class="back" data-back>‹ Board</button>
     <div class="card${g ? " need" : ""}"><div class="ttl">${esc(c.title)}</div><div class="meta">${esc([c.id === "lead" ? null : c.id, c.issue].filter(Boolean).join(" · "))}</div>
-      ${g ? `<div class="q msg">${esc(g.kind)}: ${esc(g.text)}</div>${links ? `<div class="links">${links}</div>` : ""}${cmds}` : c.now ? `<div class="now">Now · ${esc(c.now)}</div>` : ""}
+      ${g ? `<div class="q msg">${esc(g.kind)}: ${esc(g.text)}</div>${links ? `<div class="links">${links}</div>` : ""}${cmds}` : c.kind === "command" ? `<div class="q msg">${COMMAND}</div>` : c.now ? `<div class="now">Now · ${esc(c.now)}</div>` : ""}
       ${c.note ? `<div class="meta msg" style="margin-top:8px">${esc(c.note)}</div>` : ""}
       ${c.pr ? `<div class="links"><a class="lk" href="${esc(c.pr)}" target="_blank" rel="noopener">↗ PR</a></div>` : ""}</div>
     ${c.lastAnswer ? `<div class="card"><div class="meta">Before this</div><div class="msg" style="margin-top:4px">${esc(c.lastAnswer)}</div></div>` : ""}

@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, landGates, land, leadOverview, bodyParts, parkedLive } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, landGates, land, leadOverview, bodyParts, parkedLive, askKind, landFor } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -657,4 +657,32 @@ test("a parked issue is not mistaken for a longer number that starts the same wa
   const parked = { key: "z/k#144", title: "Epic 9" };
   assert.deepEqual(parkedLive(parked, [{ line: "Next overview (z/k#1444)" }], []), parked);
   assert.equal(parkedLive(parked, [{ line: "Epic 9 (z/k#144). go" }], []), null);
+});
+
+// Needs you says what kind of ask each card is (kuchbhi#1451)
+test("a Needs-you card says what kind of ask it is: land, command, question or approve", () => {
+  assert.equal(askKind({ col: "needs", gate: { kind: "pr" } }), "land");
+  assert.equal(askKind({ col: "needs", gate: { kind: "hooks" } }), "land");
+  assert.equal(askKind({ col: "needs", gate: { kind: "question" } }), "question");
+  assert.equal(askKind({ col: "needs", gate: { kind: "finish" } }), "approve");
+  assert.equal(askKind({ col: "needs", gate: { kind: "publish" } }), "approve");
+  assert.equal(askKind({ col: "working" }), null, "a card that does not need the owner has no kind");
+});
+
+test("a card whose session waits at a permission prompt is a command ask", () => {
+  const task = { lead: {}, cards: [{ id: "c1", title: "x", state: "started", terminal: "t1", session: "s" }] };
+  const [c] = columns(task, { terms: { t1: { state: "live", status: "blocked" } } }).needs;
+  assert.equal(askKind(c), "command");
+});
+
+test("a landing ask shows in Needs you of the task whose line names its epic, not of a longer number", () => {
+  const asks = [{ id: "a", epic: "z/k#144" }, { id: "b", epic: "z/k#1444" }, { id: "c", epic: null }];
+  assert.deepEqual(landFor("Next overview (z/k#1444)", asks).map((a) => a.id), ["b"]);
+  assert.deepEqual(landFor("Epic 9 z/k#144", asks).map((a) => a.id), ["a"]);
+  assert.deepEqual(landFor("Device apps", asks), []);
+});
+
+test("a landing ask's view keeps its epic", () => {
+  assert.equal(landView(ask({ epic: "o/r#3" }), {}).epic, "o/r#3");
+  assert.equal(landView(ask(), {}).epic, null);
 });
