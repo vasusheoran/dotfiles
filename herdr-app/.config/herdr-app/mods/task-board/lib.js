@@ -487,7 +487,7 @@ export function landView(ask, views) {
   const prs = ask.prs.map((p) => { const ref = `${p.repo}#${p.pr}`, [status, why] = prStatus(p, views[ref]);
     return { ref, repo: p.repo, pr: p.pr, url: `https://github.com/${p.repo}/pull/${p.pr}`, status, why }; });
   const left = prs.filter((p) => p.status !== "landed" && p.status !== "held");
-  return { id: ask.id, epic: ask.epic ?? null, title: ask.title, why: ask.why_you ?? "", ts: ask.ts, state: ask.state, after: ask.after_landing ?? [], prs,
+  return { id: ask.id, epic: ask.epic ?? null, card: ask.card ?? null, title: ask.title, why: ask.why_you ?? "", ts: ask.ts, state: ask.state, after: ask.after_landing ?? [], prs,
     landable: left.length > 0 && left.every((p) => ["ready", "failed"].includes(p.status)),
     // nothing left to land: the tick closes it within minutes, and the board stops showing it now
     settled: left.length === 0 };
@@ -525,15 +525,18 @@ export const askExpired = (t, now, term) => t?.kind === "ask" && t.lead?.gate?.k
 export const prRef = (url) => { const m = String(url ?? "").match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/); return m ? `${m[1]}#${m[2]}` : null; };
 export const taskEpic = (line) => String(line ?? "").match(/\b[\w.-]+\/[\w.-]+#\d+\b/)?.[0] ?? null;
 
-// the landing asks that show in a task's Needs you: those whose epic the task's line names, less those whose every PR
+// an ask belongs to the task whose line names its epic, or (an ask raised with no epic) the task that holds its card
+const askOf = (line, cards, a) => (a.epic ? hasKey(String(line ?? ""), a.epic) : !!a.card && (cards ?? []).some((c) => c.issue === a.card));
+
+// the landing asks that show in a task's Needs you: those askOf gives the task, less those whose every PR
 // a Land card of the task already shows
 export const landFor = (line, asks, cards = []) => {
   const shown = new Set(cards.filter((c) => c.col === "land").map((c) => prRef(c.pr)));
-  return asks.filter((a) => hasKey(String(line ?? ""), a.epic) && !(a.prs?.length && a.prs.every((p) => shown.has(`${p.repo}#${p.pr}`))));
+  return asks.filter((a) => askOf(line, cards, a) && !(a.prs?.length && a.prs.every((p) => shown.has(`${p.repo}#${p.pr}`))));
 };
 
-// a landing ask shows in the Needs you of the task whose line names its epic; only one no open task names stays apart
-export const orphanLands = (tasks, asks) => asks.filter((a) => !tasks.some((t) => hasKey(String(t.line ?? ""), a.epic)));
+// a landing ask shows in its task's Needs you; only one no open task holds stays apart
+export const orphanLands = (tasks, asks) => asks.filter((a) => !tasks.some((t) => askOf(t.line, t.cards, a)));
 
 // the PRs Land lands, in the batch's order: not landed, not held
 export const landSteps = (ask, views) => ask.prs.filter((p) => !["landed", "held"].includes(prStatus(p, views[`${p.repo}#${p.pr}`])[0]));
