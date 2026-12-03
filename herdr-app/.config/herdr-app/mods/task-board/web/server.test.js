@@ -145,11 +145,12 @@ test("the server runs its command when started through a symlink, as launchd doe
 });
 
 // Ready to land on the phone (kuchbhi#1435)
-test("the state lists Ready to land: the owner's landing asks with each PR's status, and the cards whose gate lands a PR", async () => {
+test("the state lists the owner's landing asks with each PR's status; a card whose gate lands a PR is in its own task's Needs you", async () => {
   const s = await (await fetch(base + "/api/state", { headers: { cookie: await login() } })).json();
   assert.deepEqual(s.land.asks.map((a) => [a.id, a.title, a.landable, a.prs.map((p) => `${p.ref} ${p.status}`)]), [["a-9", "Land the hook fix", true, ["o/r#7 ready"]]]);
   assert.deepEqual(s.land.asks[0].after, ["roll stage"]);
-  assert.deepEqual(s.land.gates.map((g) => [g.task, g.card, g.headline]), [["device-apps", "c4", "Land PR #1431 on main?"]]);
+  assert.equal(s.land.gates, undefined, "no list of every task's landing gates");
+  assert.ok(s.tasks.find((t) => t.id === "device-apps").needs.some((c) => c.id === "c4" && c.kind === "land"));
 });
 
 // Land answers at once (a batch can outlast the proxy's timeout) and the state reports how it ended
