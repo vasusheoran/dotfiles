@@ -253,3 +253,9 @@ test("an ask shows as a task of kind ask whose answer card carries the answer, t
   const [c] = t.needs;
   assert.deepEqual([c.title, c.kind, c.gate.parts], ["why is TOTP failing?", "answer", { answer: "Two seeds.", recommend: "close this.", details: "Vault paths differ" }]);
 });
+
+test("the server runs `work ask tick` on a timer, so an answer a busy lead refused is sent again", async () => {
+  const s = await start({ host: "127.0.0.1", port: 0, allow: ["127.0.0.1"], passFile: join(dir, "pass.hash"), roots: [ws], path: `${bin}:/usr/bin:/bin`, home: dir, tickMs: 50 });
+  await new Promise((r) => setTimeout(r, 300)); s.close();
+  assert.match(readFileSync(log, "utf8"), /^work ask tick$/m);
+});

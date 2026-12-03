@@ -30,7 +30,7 @@ function send(res, code, data, type = "application/json") {
 
 export async function start({ host = "192.168.29.140", port = 8770, allow = ["192.168.29.155", "192.168.29.140", "127.0.0.1"], home = homedir(),
   passFile = join(homedir(), ".config", "task-board-web", "pass.hash"), roots = [join(homedir(), "workspace"), join(homedir(), "handoffs")],
-  path = [join(homedir(), ".local", "bin"), "/opt/homebrew/bin", join(homedir(), ".local", "share", "fnm", "aliases", "default", "bin"), "/usr/local/bin", "/usr/bin", "/bin"].join(":") } = {}) {
+  path = [join(homedir(), ".local", "bin"), "/opt/homebrew/bin", join(homedir(), ".local", "share", "fnm", "aliases", "default", "bin"), "/usr/local/bin", "/usr/bin", "/bin"].join(":"), tickMs = 300_000 } = {}) {
   const env = { ...process.env, PATH: path, HOME: home }, sessions = new Sessions();
   const tasks = async () => { const r = await run("work", ["task", "ls"], env); try { return JSON.parse(r.stdout).filter((t) => t.state === "open"); } catch { return []; } };
   const terms = async () => {
@@ -186,6 +186,8 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
     } catch (e) { if (res.headersSent) res.destroy(); else send(res, 500, { error: String(e?.message ?? e) }); }
   });
   await new Promise((r) => srv.listen(port, host, r));
+  // this server always runs, so it keeps the asks moving: an answer a busy terminal refused is sent again, ended asks archived
+  const tick = setInterval(() => run("work", ["ask", "tick"], env), tickMs); srv.on("close", () => clearInterval(tick));
   return srv;
 }
 
