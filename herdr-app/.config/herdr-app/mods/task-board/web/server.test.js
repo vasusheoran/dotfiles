@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, realpathSync, rmSync, existsSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,9 +35,10 @@ before(async () => {
   writeFileSync(join(ws, "page.html"), "<script>fetch('/api/act')</script>"); writeFileSync(join(ws, "locked.txt"), "x"); chmodSync(join(ws, "locked.txt"), 0);
   const fake = (name, body) => { writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> "${log}"\n${body}\n`); chmodSync(join(bin, name), 0o755); };
   fake("work", `[ "$1" = pr-customer ] && { [ "$3" = 34 ]; exit $?; }
+[ "$1 $2" = "task send" ] && [ -f "${join(dir, "sendfail")}" ] && exit 1
 case "$1 $2" in "task ls") cat "${join(dir, "tasks.json")}";; "ask open") cat "${join(dir, "asks.json")}";; "ask pending") cat "${join(dir, "pending.jsonl")}";; "ask ask") echo a-50;; "ask answer") case "$*" in *"--key a"*) touch "${join(dir, "approved")}";; esac;; esac; exit 0`);
   fake("hc", `case "$1" in ls) echo '{"terminals":[{"address":"t1","name":"device-apps-lead","state":"live","status":"idle"},{"address":"t2","name":"device-apps-c2","state":"live","status":"working"},{"address":"t5","name":"device-apps-c5","state":"live","status":"blocked"},{"address":"t6","state":"live","status":"idle"},{"address":"t7","state":"live","status":"idle"},{"address":"t8","state":"live","status":"idle"}]}';; read) echo "screen of $2";; esac`);
-  fake("gh", `case "$1 $2" in "project item-list") cat "${join(dir, "items.json")}";; "api graphql") cat "${join(dir, "epics.json")}";; "pr view") n=\${3##*/}; if [ -f "${join(dir, "prs")}/$n.json" ]; then cat "${join(dir, "prs")}/$n.json"; else cat "${join(dir, "pr.json")}"; fi;; "issue view") [ "$3" = 11 ] && printf %s '{"body":"Sort the categories.\\n\\nEnds when #12 is closed."}' || exit 1;; esac`);
+  fake("gh", `case "$1 $2" in "project item-list") cat "${join(dir, "items.json")}";; "api graphql") cat "${join(dir, "epics.json")}";; "pr view") [ -f "${join(dir, "ghdown")}" ] && exit 1; n=\${3##*/}; if [ -f "${join(dir, "prs")}/$n.json" ]; then cat "${join(dir, "prs")}/$n.json"; else cat "${join(dir, "pr.json")}"; fi;; "issue view") [ "$3" = 11 ] && printf %s '{"body":"Sort the categories.\\n\\nEnds when #12 is closed."}' || exit 1;; esac`);
   writeFileSync(join(dir, "pending.jsonl"), JSON.stringify({ card: "zakshahq/kuchbhi#12", title: "Which list first?", open: true }) + "\n");
   writeFileSync(join(dir, "asks.json"), JSON.stringify(ASKS));
   writeFileSync(join(dir, "pr.json"), JSON.stringify({ state: "OPEN", headRefOid: H, statusCheckRollup: [{ conclusion: "SUCCESS" }] }));
@@ -370,4 +371,78 @@ test("a declined card leaves Needs you: it waits on the card in Working, the dec
     assert.deepEqual([n.col, n.kind], ["land", "land"], "the card pushed a fix");
     assert.equal(readClock().declined["device-apps/c7"], undefined);
   } finally { writeFileSync(join(dir, "prs", "32.json"), JSON.stringify({ state: "OPEN", headRefOid: H3, statusCheckRollup: [{ conclusion: "SUCCESS" }] })); }
+});
+
+// review fixes: a pass at a time, GitHub down at start, wakes that fail, a card done while the server was down, the desk's declines
+const quiet = () => start({ host: "127.0.0.1", port: 0, allow: ["127.0.0.1"], passFile: join(dir, "pass.hash"), roots: [ws], path: `${bin}:/usr/bin:/bin`, home: dir, tickMs: 600_000, watchMs: 600_000 });
+
+test("a pass asked for while one runs is the same pass, not another one piled on", async () => {
+  const s1 = await quiet();
+  try { const a = s1.watch(), b = s1.watch(); assert.equal(a, b); await a; } finally { s1.close(); }
+});
+
+test("GitHub unreadable at start: the server keeps what the clock file says and wakes nobody", async () => {
+  const before = readClock(); writeFileSync(join(dir, "ghdown"), ""); writeFileSync(log, "");
+  const s1 = await quiet();
+  try {
+    await s1.watch();
+    assert.deepEqual(sends(), []);
+    assert.deepEqual(readClock().clock["device-apps/c8"], before.clock["device-apps/c8"]);
+    assert.equal(readClock().prs["https://github.com/o/r/pull/33"].checks, "green", "the last facts stay");
+  } finally { s1.close(); rmSync(join(dir, "ghdown"), { force: true }); }
+});
+
+test("a card that turned done while the server was down is told done once", async () => {
+  const f = readClock(); f.cols = { ...f.cols, "device-apps/c8": "lead" }; writeFileSync(clockFile(), JSON.stringify(f)); writeFileSync(log, "");
+  writeFileSync(join(dir, "prs", "33.json"), JSON.stringify({ state: "MERGED", headRefOid: H3, statusCheckRollup: [] }));
+  const s1 = await quiet();
+  try {
+    await s1.watch(); await s1.watch();
+    assert.equal(sends().filter((l) => l.includes("c8 (Fuzz step) is done.")).length, 1);
+  } finally { s1.close(); writeFileSync(join(dir, "prs", "33.json"), JSON.stringify({ state: "OPEN", headRefOid: H3, statusCheckRollup: [{ conclusion: "SUCCESS" }] })); }
+});
+
+test("a wake that does not reach the lead is not sent again on the next pass, but after its backoff", async () => {
+  rmSync(clockFile(), { force: true }); writeFileSync(join(dir, "sendfail"), ""); writeFileSync(log, "");
+  const s1 = await quiet();
+  try {
+    await s1.watch(); await s1.watch(); await s1.watch();
+    assert.equal(sends().length, 1, "one try, then wait 30 seconds");
+    assert.equal(readClock().clock["device-apps/c8"].told, null);
+  } finally { s1.close(); rmSync(join(dir, "sendfail"), { force: true }); }
+});
+
+test("a Decline the desk added to the clock file is taken in by the server, and the file's lock is left free", async () => {
+  const s1 = await quiet();
+  try {
+    await s1.watch();
+    const f = readClock(), d = { pr: "https://github.com/o/r/pull/32", head: H3, reason: "from the desk", at: new Date().toISOString() };
+    f.adds = { "device-apps/c7": d }; writeFileSync(clockFile(), JSON.stringify(f));
+    await s1.watch();
+    const after = readClock();
+    assert.deepEqual([after.declined["device-apps/c7"], after.adds ?? {}], [d, {}]);
+    assert.equal(existsSync(`${clockFile()}.lock`), false);
+  } finally { s1.close(); }
+});
+
+test("Land and Decline on one card never run at once, and a long reason is cut at 4000 characters", async () => {
+  const clear = () => { const f = readClock(); delete f.declined["device-apps/c7"]; writeFileSync(clockFile(), JSON.stringify(f)); };
+  const on = async (fn) => {
+    const s1 = await quiet(), b = `http://127.0.0.1:${s1.address().port}`, h = { "content-type": "application/json", origin: `http://127.0.0.1:${s1.address().port}` };
+    try {
+      const ck = (await fetch(b + "/api/login", { method: "POST", headers: h, body: JSON.stringify({ pass: "open sesame" }) })).headers.get("set-cookie").split(";")[0];
+      await fn((body) => fetch(b + "/api/land", { method: "POST", headers: { ...h, cookie: ck }, body: JSON.stringify(body) }));
+    } finally { s1.close(); rmSync(join(dir, "approved"), { force: true }); }
+  };
+  clear(); writeFileSync(log, "");
+  await on(async (go) => {
+    assert.equal((await go({ task: "device-apps", card: "c7", action: "decline", text: "x".repeat(5000) })).status, 200);
+    const note = readFileSync(log, "utf8").split("\n").find((l) => l.startsWith("work ask answer a-50 --key b"));
+    assert.equal(note.split("--note ")[1].length, 4000);
+  });
+  clear();
+  await on(async (go) => {
+    const r = await Promise.all([go({ task: "device-apps", card: "c7", action: "decline", text: "wait" }), go({ task: "device-apps", card: "c7", action: "land" })]);
+    assert.equal(r.filter((x) => x.status === 409).length, 1, r.map((x) => x.status).join(" "));
+  });
 });

@@ -2,15 +2,16 @@
 // Queued / Working / Needs you / Done. A card's column comes from facts (lib.js column), never from an agent's report.
 // Reads `work task ls` every 4s, each linked PR's state at most every 60s, each card's last Claude message at most every 20s,
 // and the web server's clock file (kuchbhi#1474: PR checks, who may land, since/told per waiting card) every 4s.
-// Writes only through `work task …` and `work ask …`. It sends the lead no wakes: the web server, which always runs, does.
+// Writes only through `work task …` and `work ask …`. The web server, which always runs, sends the lead's wakes; while its clock
+// file is older than 2 minutes the desk says so and keeps the clock and sends the wakes itself (lib.js boardClock, as the server does).
 // Opened as a tab; it gives each lead a tab of its own (leads run without a pane otherwise). The toggle key opens this mod as a tiny overlay that only switches tabs (toggleTab), then closes. The zaksha-board mod is separate and untouched.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, openOverlay, nextCommand, notify, theme, home } from "herdr";
-import { declineArgs, COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, cliArgv, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, waitLine, landCard } from "./lib.js";
+import { declineArgs, boardClock, markTold, wakeBackoff, clockStale, deskPrs, checksState, COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, cliArgv, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, waitLine, landCard } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
-const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000, MCP_MS = 120_000, LAND_MS = 30_000;
+const POLL_MS = 4000, WHY_MS = 20_000, MCP_MS = 120_000, LAND_MS = 30_000;
 // the global landing hook (Claude's PreToolUse hook in ~/.claude/settings.json); Land asks it before every PR
 const LAND_HOOK = "workspace/vasu/homelab/scripts/claude-global/merge-green.sh";
 const sans = (size, color, text) => div().font_family(SANS).text_size(size).text_color(color).child(text);
@@ -83,6 +84,7 @@ export default class TaskBoard extends View {
     this.readMcp(cx);
     this.readLand(cx);
     await Promise.all([this.readPrs(), this.readWhy(), this.readWaits()]);
+    this.keepClock();
     cx.notify();
   }
 
@@ -172,13 +174,37 @@ export default class TaskBoard extends View {
     }
   }
 
+  // only the PRs of open cards the fresh clock file does not have (lib.js deskPrs), at most once a minute each
   async readPrs() {
-    const now = Date.now(), due = this.tasks.flatMap((t) => t.cards).filter((c) => c.pr && now - (this.prs[c.pr]?.at ?? 0) >= PR_MS);
-    await Promise.all(due.map(async (c) => {
-      const r = await exec("gh", ["pr", "view", c.pr, "--json", "state", "-q", ".state"]).catch(() => null);
-      this.prs[c.pr] = { state: r?.code === 0 ? String(r.stdout).trim() : this.prs[c.pr]?.state, at: now };
+    const now = Date.now(), { read } = deskPrs(this.tasks, this.prs, this.waits, this.fresh(), now);
+    await Promise.all(read.map(async (u) => {
+      const r = await exec("gh", ["pr", "view", u, "--json", "state,headRefOid,statusCheckRollup"]).catch(() => null);
+      let v = null; try { if (r?.code === 0) v = JSON.parse(r.stdout); } catch {}
+      this.prs[u] = v?.state ? { state: v.state, at: now, f: { state: v.state, head: v.headRefOid, ...checksState(v.statusCheckRollup) } } : { ...this.prs[u], at: now };
     }));
   }
+
+  fresh() { return !clockStale(this.waits, Date.now()); }
+
+  // the web server is not running (its clock file is stale): the desk keeps the clock from where the file left it and sends the
+  // lead's wakes, each failed one after its backoff; once the file is fresh again, the server's clock is the only one
+  keepClock() {
+    if (this.fresh()) { this.own = null; return; }
+    const at = new Date().toISOString(), own = (this.own ??= { clock: this.waits?.clock ?? {}, cols: this.waits?.cols ?? null, failed: {} });
+    const r = boardClock({ tasks: this.tasks, terms: this.terms(), prs: this.prStates(), prev: own.clock, prevCols: own.cols, declined: this.declined(), asks: this.land ?? [], at });
+    own.clock = r.clock; own.cols = r.cols;
+    for (const w of r.wake) {
+      if (own.failed[w.task]?.next > Date.now() || own.sending?.[w.task]) continue;
+      (own.sending ??= {})[w.task] = true;
+      task(["send", w.task, "lead", w.text]).then((x) => {
+        own.sending[w.task] = false;
+        if (x?.code === 0) { markTold(own.clock, w.keys.filter((k) => own.clock[k]), at); delete own.failed[w.task]; return; }
+        const n = (own.failed[w.task]?.n ?? 0) + 1; own.failed[w.task] = { n, next: Date.now() + wakeBackoff(n) };
+      });
+    }
+  }
+
+  declined() { return { ...this.waits?.declined, ...this.waits?.adds }; }
 
   // the web server's clock file (kuchbhi#1474); a missing or broken file leaves the last read
   async readWaits() {
@@ -191,13 +217,13 @@ export default class TaskBoard extends View {
     if (this.landing) return;
     this.landing = `${tk.id}/${c.id}`; this.flash = `${hold ? "holding" : "landing"}: ${c.title}`; cx.notify();
     try {
-      const f = this.waits?.prs?.[c.pr], out = await landCard(tk, c, f, { exec, hook: `${home()}/${LAND_HOOK}`, cwd: home(), hold, say: (msg) => { this.flash = msg; cx.notify(); } });
+      const f = this.prStates()[c.pr], out = await landCard(tk, c, f, { exec, hook: `${home()}/${LAND_HOOK}`, cwd: home(), hold, say: (msg) => { this.flash = msg; cx.notify(); } });
       this.flash = out.msg;
       // a Decline goes in the clock file, where the web server keeps it until the PR gets a new head
       if (hold && out.ok) {
-        const d = { pr: c.pr, head: f.head, reason: hold, at: new Date().toISOString() };
+        const d = { pr: c.pr, head: f.head, reason: hold.slice(0, 4000), at: new Date().toISOString() };
         const r = await exec(...declineArgs(`${home()}/handoffs/tasks/.waiting.json`, `${tk.id}/${c.id}`, d)).catch(() => null);
-        if (r?.code === 0) (this.waits ??= {}).declined = { ...this.waits.declined, [`${tk.id}/${c.id}`]: d };
+        if (r?.code === 0) (this.waits ??= {}).adds = { ...this.waits.adds, [`${tk.id}/${c.id}`]: d };
         else this.flash = `held, but the board did not record it: ${lastLine(r)}`;
       }
     } finally { this.landing = null; this.landViews = {}; this.landAt = 0; this.readLand(cx); cx.notify(); }
@@ -291,8 +317,8 @@ export default class TaskBoard extends View {
 
   terms() { return Object.fromEntries(terminals().map((t) => [t.address, { address: t.address, state: t.state, status: t.status }])); }
   // PR facts from the clock file win over the bare state read here; the bare state keeps Done working while the web server is down
-  prStates() { return { ...Object.fromEntries(Object.entries(this.prs).map(([u, v]) => [u, v.state])), ...(this.waits?.prs ?? {}) }; }
-  groups(t) { return columns(t, { terms: this.terms(), prs: this.prStates(), waits: this.waits?.clock ?? {}, declined: this.waits?.declined ?? {} }); }
+  prStates() { return deskPrs(this.tasks, this.prs, this.waits, this.fresh()).prs; }
+  groups(t) { return columns(t, { terms: this.terms(), prs: this.prStates(), waits: (this.own ?? this.waits)?.clock ?? {}, declined: this.declined(), asks: this.land ?? [] }); }
 
   // the new-task box starts an ask that answers first (kuchbhi#1452); Start lead and Groom pass their line and start a lead
   start(cx, given) {
@@ -610,7 +636,7 @@ export default class TaskBoard extends View {
       .when(!!kind, (e) => e.child(h_flex().child(this.kindBadge(t, kind))))
       .child(sans(12, t.foreground, c.title).font_semibold().w_full().max_h(34).overflow_hidden())
       .when(kind === "command", (e) => e.child(sans(12, t.foreground, "Waiting at a prompt in its terminal, often a command to approve. Peek to answer it.").w_full()))
-      .when(!!line, (e) => e.child(sans(11, owner ? t.foreground : c.col === "lead" ? t.accent : t.working, line).w_full()))
+      .when(!!line, (e) => e.child(sans(11, { ci: t.working, stuck: t.blocked, land: t.foreground }[c.col] ?? t.accent, line).w_full()))
       .child(h_flex().w_full().gap(6).child(mono(10, t.dim, tag).flex_1().min_w(0).truncate()).when(c.col === "working", (e) => e.child(mono(10, t.dim, ago(c.created, Date.now())).flex_none())))
       .when(!!g && !!lastAnswer(c), (e) => e.child(sans(11, t.dim, lastAnswer(c)).w_full().truncate()))
       .when(!!g && kind !== "answer" && !ql, (e) => e.child(sans(12, t.foreground, `${g.kind}: ${open ? g.text : headline(g.text)}`).w_full()))
@@ -697,6 +723,7 @@ export default class TaskBoard extends View {
           if (this.mcp[tk.cwd].busy) return;
           this.mcp[tk.cwd].at = 0; this.readMcp(cx);
         }))))
+      .when(!shut && !this.fresh(), (e) => e.child(sans(11, t.blocked, "Board server not running: this desk keeps the clock and wakes the leads").w_full().truncate()))
       .child(shut ? this.closedStrip(t, tk) : this.leadStrip(t, tk, lead, leadWhy));
     this.selKey = this.selId && this.selId !== "@lead" ? `${tk.id}/${this.selId}` : null;
     if (this.selId) (this.lastSel ??= {})[tk.id] = this.selId;

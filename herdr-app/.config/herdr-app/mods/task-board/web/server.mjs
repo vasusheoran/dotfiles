@@ -4,7 +4,7 @@
 // Run: node server.mjs (serve) · node server.mjs set-pass (store a passphrase hash, read from stdin)
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
-import { readFileSync, writeFileSync, mkdirSync, createReadStream, statSync, realpathSync, renameSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, createReadStream, statSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname, extname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,7 +12,7 @@ import { pipeline } from "node:stream";
 import { actArgs, cardOf, safeFile, hashPass, checkPass, Sessions, originOk, peerOk, clientAddr, safeHref } from "./guard.js";
 import { columns, gateLinks, gateCommands, headline, lastAnswer, leadState, lastActivity, whyText, fullText, logPath,
   nextLeads, stuckEpics, epicSubs, EPICS_QUERY, landView, land, leadOverview, bodyParts, askKind, landFor, answerParts,
-  checksState, landWho, hookInput, hookVerdict, prRef, boardClock, waitLine, landCard } from "../lib.js";
+  checksState, landWho, hookInput, hookVerdict, prRef, boardClock, waitLine, landCard, markTold, wakeBackoff } from "../lib.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const TYPES = { ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -67,20 +67,32 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
   };
 
   // The one clock (kuchbhi#1474): this server always runs, so it reads each card's PR (at most every 60s), asks the landing hook
-  // who may land a green one (once per head, again after 10 minutes), keeps since/told per card that waits on its lead in a file
-  // next to the task files, and sends the lead's wakes. The desk board reads the file; it sends no wakes of its own.
-  // The owner's Declines live in the same file (the desk adds its own there too), so both views agree across restarts.
-  const WAIT_FILE = join(home, "handoffs", "tasks", ".waiting.json"), PR_MS = 60_000, WHO_MS = 600_000;
+  // who may land a green one (once per head, again after 10 minutes), keeps the clock (lib.js boardClock) in a file next to the task
+  // files, and sends the lead's wakes. The desk board reads the file; it sends wakes only while this server is not running.
+  // The owner's Declines live in the same file: the desk adds its own under "adds", which a save takes in under the file's lock.
+  const WAIT_FILE = join(home, "handoffs", "tasks", ".waiting.json"), LOCK = `${WAIT_FILE}.lock`, PR_MS = 60_000, WHO_MS = 600_000;
   let clock = {}, facts = {}, prevCols = null, declined = {};
-  const fileDeclined = () => { try { return JSON.parse(readFileSync(WAIT_FILE, "utf8")).declined ?? {}; } catch { return {}; } };
-  try { ({ clock = {}, declined = {} } = JSON.parse(readFileSync(WAIT_FILE, "utf8"))); } catch {}
-  // a Decline written since `from` (by the desk, or by a request while a pass ran) is kept over what memory has
-  const newer = (from) => { for (const [k, d] of Object.entries(fileDeclined())) if (d.at >= from && !(declined[k]?.at >= d.at)) declined[k] = d; };
-  const save = (at) => {
-    mkdirSync(dirname(WAIT_FILE), { recursive: true });
-    writeFileSync(`${WAIT_FILE}.tmp`, JSON.stringify({ at, prs: facts, clock, declined })); renameSync(`${WAIT_FILE}.tmp`, WAIT_FILE);
+  const readFile = () => { try { return JSON.parse(readFileSync(WAIT_FILE, "utf8")); } catch { return {}; } };
+  const prRead = {}, whoOf = {}, failed = {};
+  { const f = readFile(); clock = f.clock ?? {}; declined = f.declined ?? {}; prevCols = f.cols ?? null;
+    // the last facts stand in until GitHub answers, so an unreadable GitHub at start moves no card and wakes nobody
+    for (const [u, x] of Object.entries(f.prs ?? {})) prRead[u] = { at: 0, f: x }; }
+  // the lock is a directory, as for the desk; one left by a crash is taken after 10 seconds
+  const lock = async () => {
+    for (let i = 0; ; i++) {
+      try { mkdirSync(LOCK); return; } catch {}
+      try { if (i >= 20 || Date.now() - statSync(LOCK).mtimeMs > 10_000) { rmSync(LOCK, { recursive: true, force: true }); continue; } } catch {}
+      await new Promise((r) => setTimeout(r, 50));
+    }
   };
-  const prRead = {}, whoOf = {};
+  const save = async (at) => {
+    mkdirSync(dirname(WAIT_FILE), { recursive: true });
+    await lock();
+    try {
+      Object.assign(declined, readFile().adds ?? {});
+      writeFileSync(`${WAIT_FILE}.tmp`, JSON.stringify({ at, prs: facts, clock, cols: prevCols, declined })); renameSync(`${WAIT_FILE}.tmp`, WAIT_FILE);
+    } finally { rmSync(LOCK, { recursive: true, force: true }); }
+  };
   const prFacts = async (url) => {
     if (prRead[url] && Date.now() - prRead[url].at < PR_MS) return prRead[url].f;
     const r = await run("gh", ["pr", "view", url, "--json", "state,headRefOid,statusCheckRollup"], env);
@@ -93,38 +105,42 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
         const verdict = hookVerdict(h.stdout), who = landWho(verdict);
         // customers see it: the lead raises the landing ask with a preview link (the plugin's own list, which the hook keeps too)
         const preview = who === "owner" && (await run("work", ["pr-customer", repo, n], env)).code === 0;
-        if (who) whoOf[key] = { who: preview ? "preview" : who, why: verdict.why, at: Date.now() };
+        if (who) whoOf[key] = { who: preview ? "preview" : who, at: Date.now() };
       }
-      const w = whoOf[key], m = w?.why.match(/PR #\d+ (touches [^;.]+)/);
-      if (w) Object.assign(f, { who: w.who }, w.who === "owner" && m ? { ownerWhy: `it ${m[1]}` } : {});
+      if (whoOf[key]) f.who = whoOf[key].who;
     }
     prRead[url] = { at: Date.now(), f }; return f;
   };
+  const openAsks = async () => { await landList(); return landCache.data.asks; };
   const pass = async () => {
-    const [ts, tm] = await Promise.all([tasks(), terms()]), got = {};
+    const [ts, tm, asks] = await Promise.all([tasks(), terms(), openAsks()]), got = {};
     const urls = [...new Set(ts.flatMap((t) => t.cards.filter((c) => /^https:\/\/github\.com\//.test(c.pr ?? "") && c.state !== "done" && c.state !== "parked").map((c) => c.pr)))];
     await Promise.all(urls.map(async (u) => { const f = await prFacts(u); if (f) got[u] = f; }));
     const at = new Date().toISOString();
-    newer("");
-    const r = boardClock({ tasks: ts, terms: tm, prs: got, prev: clock, prevCols, declined, at });
+    Object.assign(declined, readFile().adds ?? {});
+    const r = boardClock({ tasks: ts, terms: tm, prs: got, prev: clock, prevCols, declined, asks, at });
     for (const w of r.wake) {
+      // a wake that failed waits out its backoff (30s, 2m, 10m, then 30m) instead of trying every pass
+      if (failed[w.task]?.next > Date.now()) continue;
       const x = await run("work", ["task", "send", w.task, "lead", w.text], env);
-      if (x.code === 0) for (const k of w.keys) r.clock[k] = { ...r.clock[k], told: at };
-      else console.error(`wake ${w.task} (exit ${x.code}): ${x.stderr.trim()}`); // untold: the next pass tries again
+      if (x.code === 0) { markTold(r.clock, w.keys, at); delete failed[w.task]; continue; }
+      const n = (failed[w.task]?.n ?? 0) + 1; failed[w.task] = { n, next: Date.now() + wakeBackoff(n) };
+      console.error(`wake ${w.task} (exit ${x.code}, try ${n}): ${x.stderr.trim()}`);
     }
     facts = got; clock = r.clock; prevCols = r.cols; declined = r.declined;
-    newer(at); save(at);
+    await save(at);
   };
-  let chain = Promise.resolve();
-  const watch = () => (chain = chain.then(pass).catch((e) => console.error(`watch: ${e?.message ?? e}`)));
+  // one pass at a time: a pass asked for while one runs is that pass
+  let running = null;
+  const watch = () => (running ??= pass().catch((e) => console.error(`watch: ${e?.message ?? e}`)).finally(() => { running = null; }));
   const first = watch();
 
   async function state() {
     await first;
-    const [ts, tm] = await Promise.all([tasks(), terms()]), asks = await landList(), now = Date.now();
+    const [ts, tm] = await Promise.all([tasks(), terms()]), asks = await landList(), raw = landCache.data.asks, now = Date.now();
     return { at: now, land: { running: landing, last: landLast, asks },
       tasks: await Promise.all(ts.map(async (t) => {
-      const g = columns(t, { terms: tm, prs: facts, waits: clock, declined, now });
+      const g = columns(t, { terms: tm, prs: facts, waits: clock, declined, asks: raw, now });
       const gateOf = (x) => (x ? { kind: x.kind, text: x.text, at: x.at, headline: headline(x.text), links: gateLinks(x.text).map((l) => ({ label: l.label, href: safeHref(l.url) })).filter((l) => l.href), commands: gateCommands(x.text),
         ...(x.kind === "answer" ? { parts: answerParts(x.text) } : {}), ...(Array.isArray(x.questions) ? { questions: x.questions } : {}) } : null);
       const card = async (c) => {
@@ -200,26 +216,31 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
         const b = await body(req);
         // Land or Decline on a card only the owner may land (kuchbhi#1474): the landing ask the lead would raise, then the same chain
         if (b && (b.task !== undefined || b.card !== undefined)) {
-          const k = cardOf(b), text = String(b.text ?? "").trim();
+          const k = cardOf(b), text = String(b.text ?? "").trim().slice(0, 4000);
           if (!k || !["land", "decline"].includes(b.action)) return send(res, 400, { error: "the phone cannot do that" });
           if (b.action === "decline" && !text) return send(res, 400, { error: "write why, then Decline" });
           if (landing) return send(res, 409, { error: "a landing is already running" });
-          await first;
-          const t = (await tasks()).find((x) => x.id === k.task), c = t?.cards.find((x) => x.id === k.card);
-          if (!c) return send(res, 404, { error: "no such card in an open task" });
-          if (!columns(t, { terms: await terms(), prs: facts, waits: clock, declined }).needs.some((x) => x.id === c.id && x.col === "land"))
-            return send(res, 409, { error: "this card's PR is not one only you may land; its lead or its CI has it" });
-          const opts = { exec: (cmd, args) => run(cmd, args, env), hook, cwd: home };
-          if (b.action === "decline") {
-            const out = await landCard(t, c, facts[c.pr], { ...opts, hold: text });
-            // the card now waits on its session to act on the reason, until its PR gets a new head
-            if (out.ok) { const at = new Date().toISOString(); declined[`${t.id}/${c.id}`] = { pr: c.pr, head: facts[c.pr].head, reason: text, at }; save(at); }
-            return send(res, out.ok ? 200 : 409, out.ok ? { ok: true, msg: out.msg } : { error: out.msg });
-          }
-          const id = `${t.id}/${c.id}`; landing = id; landLast = null; landCache = null;
-          landCard(t, c, facts[c.pr], opts).catch((e) => ({ ok: false, msg: `not landed: ${e?.message ?? e}` }))
-            .then((out) => { landLast = { id, title: c.title, ok: out.ok, msg: out.msg, at: Date.now() }; landing = null; landCache = null; delete prRead[c.pr]; watch(); });
-          return send(res, 202, { ok: true, msg: "landing" });
+          // taken before anything is awaited, so Land and Decline on a card never run at once
+          const id = `${k.task}/${k.card}`; landing = id;
+          let bg = false;
+          try {
+            await first;
+            const t = (await tasks()).find((x) => x.id === k.task), c = t?.cards.find((x) => x.id === k.card);
+            if (!c) return send(res, 404, { error: "no such card in an open task" });
+            if (!columns(t, { terms: await terms(), prs: facts, waits: clock, declined, asks: await openAsks() }).needs.some((x) => x.id === c.id && x.col === "land"))
+              return send(res, 409, { error: "this card's PR is not one only you may land; its lead or its CI has it" });
+            const opts = { exec: (cmd, args) => run(cmd, args, env), hook, cwd: home };
+            if (b.action === "decline") {
+              const out = await landCard(t, c, facts[c.pr], { ...opts, hold: text });
+              // the card now waits on its session to act on the reason, until its PR gets a new head
+              if (out.ok) { const at = new Date().toISOString(); declined[id] = { pr: c.pr, head: facts[c.pr].head, reason: text, at }; await save(at); }
+              return send(res, out.ok ? 200 : 409, out.ok ? { ok: true, msg: out.msg } : { error: out.msg });
+            }
+            bg = true; landLast = null; landCache = null;
+            landCard(t, c, facts[c.pr], opts).catch((e) => ({ ok: false, msg: `not landed: ${e?.message ?? e}` }))
+              .then((out) => { landLast = { id, title: c.title, ok: out.ok, msg: out.msg, at: Date.now() }; landing = null; landCache = null; delete prRead[c.pr]; watch(); });
+            return send(res, 202, { ok: true, msg: "landing" });
+          } finally { if (!bg) landing = null; }
         }
         if (!b || typeof b.id !== "string" || !b.id) return send(res, 400, { error: "the phone cannot do that" });
         if (landing) return send(res, 409, { error: "a landing is already running" });
