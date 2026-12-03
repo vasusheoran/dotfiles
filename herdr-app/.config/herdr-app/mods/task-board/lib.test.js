@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, wakeLine, COLUMNS, checksState, landWho, waitLine, boardClock, landCard, prRef, taskEpic, STUCK_MS } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, wakeLine, COLUMNS, checksState, landWho, waitLine, boardClock, landCard, prRef, taskEpic, STUCK_MS, declineArgs } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -946,4 +946,58 @@ test("Land refuses a card whose task names no epic, or whose PR the board has no
   assert.equal((await landCard({ id: "x", line: "no epic" }, LC, OPEN({ who: "owner" }), lopts(f))).ok, false);
   assert.equal((await landCard(LT, LC, null, lopts(f))).ok, false);
   assert.deepEqual(f.calls, []);
+});
+
+// Decline takes a card out of Needs you until its PR moves; a customer-facing PR waits on the lead's ask with a preview link
+const H5 = "d".repeat(40);
+const held = (o = {}) => ({ "t/c1": { pr: "https://github.com/o/r/pull/7", head: H, reason: "not before the release", at: "2026-12-04T10:00:00Z", ...o } });
+const one = (o) => { const t = { id: "t", lead: {}, cards: [prCard({ id: "c1" })] }, g = columns(t, { terms: { "t-9": live("idle") }, ...o });
+  const [k, [x]] = Object.entries(g).find(([, v]) => v.length); return [k, x.col, x.why ?? null, x]; };
+
+test("after Decline an owner-only card waits on its card in Working, until the PR gets a new head", () => {
+  const pr = prCard().pr;
+  assert.deepEqual(one({ prs: { [pr]: OPEN({ who: "owner" }) }, declined: held() }).slice(0, 3), ["working", "lead", "declined"]);
+  assert.deepEqual(one({ prs: { [pr]: OPEN({ who: "owner", head: H5 }) }, declined: held() }).slice(0, 3), ["needs", "land", "owner"], "a new head comes back to Land");
+  assert.deepEqual(one({ prs: { [pr]: OPEN({ who: "owner" }) }, declined: held({ pr: "https://github.com/o/r/pull/9" }) }).slice(0, 3), ["needs", "land", "owner"], "a decline of another PR");
+  assert.deepEqual(one({ prs: { [pr]: OPEN({ who: "owner", checks: "running" }) }, declined: held() }).slice(0, 3), ["working", "ci", "ci"], "the card's CI runs");
+  const x = one({ prs: { [pr]: OPEN({ who: "owner" }) }, declined: held() })[3];
+  assert.equal(waitLine(x, Date.parse("2026-12-04T10:05:00Z")), "Declined: not before the release, waiting on the card");
+});
+
+test("a declined card that nobody acts on for 30 minutes is Stuck in Needs you", () => {
+  const pr = prCard().pr, since = "2026-12-04T10:00:00Z", now = Date.parse("2026-12-04T10:30:00Z");
+  const [k, col, , x] = one({ prs: { [pr]: OPEN({ who: "owner" }) }, declined: held(), waits: { "t/c1": { why: "declined", since, told: since } }, now });
+  assert.deepEqual([k, col], ["needs", "stuck"]);
+  assert.equal(waitLine(x, now), "The lead was told 30 min ago and the card has not acted on it.");
+});
+
+test("a customer-facing PR is not a Land card: it waits on the lead to raise its landing ask with a preview link", () => {
+  const pr = prCard().pr, [k, col, why, x] = one({ prs: { [pr]: OPEN({ who: "preview" }) } });
+  assert.deepEqual([k, col, why], ["working", "lead", "preview"]);
+  assert.equal(waitLine(x), "Needs a preview link: the lead raises the landing ask");
+  assert.equal(wakeLine("c1", "Pricing copy", "preview"), "c1 (Pricing copy): its PR is customer-facing. Raise its landing ask with a preview link.");
+  assert.equal(wakeLine("c1", "Lint", "declined"), "c1 (Lint): the owner declined its PR. See that the card acts on the reason.");
+});
+
+test("the clock keeps a decline while the PR's head is the declined one, and drops it once the PR moves or the card goes", () => {
+  const t = { id: "t", lead: { terminal: "t-lead" }, cards: [prCard({ id: "c1", title: "Lint" })] }, terms = { "t-lead": live("idle"), "t-9": live("idle") };
+  const pr = prCard().pr, at = "2026-12-04T10:00:00Z";
+  const r = boardClock({ tasks: [t], terms, prs: { [pr]: OPEN({ who: "owner" }) }, declined: held(), at });
+  assert.deepEqual(r.declined, held()); assert.deepEqual(r.clock["t/c1"], { why: "declined", since: at, told: null });
+  assert.match(r.wake[0].text, /the owner declined its PR/);
+  assert.deepEqual(boardClock({ tasks: [t], terms, prs: { [pr]: OPEN({ who: "owner", head: H5 }) }, declined: held(), at }).declined, {});
+  assert.deepEqual(boardClock({ tasks: [], terms, prs: {}, declined: held(), at }).declined, {});
+  assert.deepEqual(boardClock({ tasks: [t], terms, prs: {}, declined: held(), at }).declined, held(), "a PR not read yet keeps its decline");
+});
+
+test("the desk records a decline in the clock file, beside what the server wrote", async () => {
+  const { mkdtempSync, writeFileSync, readFileSync } = await import("node:fs"), { execFileSync } = await import("node:child_process");
+  const f = (await import("node:path")).join(mkdtempSync((await import("node:path")).join((await import("node:os")).tmpdir(), "dcl-")), ".waiting.json");
+  const run = ([cmd, args]) => execFileSync(cmd, args);
+  run(declineArgs(f, "t/c1", held()["t/c1"]));
+  assert.deepEqual(JSON.parse(readFileSync(f, "utf8")).declined, held(), "no file yet");
+  writeFileSync(f, JSON.stringify({ at: "x", clock: { "t/c2": { why: "stalled" } }, declined: {} }));
+  run(declineArgs(f, "t/c1", held()["t/c1"]));
+  const out = JSON.parse(readFileSync(f, "utf8"));
+  assert.deepEqual([out.clock, out.declined], [{ "t/c2": { why: "stalled" } }, held()]);
 });

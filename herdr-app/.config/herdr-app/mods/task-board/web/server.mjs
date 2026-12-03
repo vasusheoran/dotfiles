@@ -69,9 +69,17 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
   // The one clock (kuchbhi#1474): this server always runs, so it reads each card's PR (at most every 60s), asks the landing hook
   // who may land a green one (once per head, again after 10 minutes), keeps since/told per card that waits on its lead in a file
   // next to the task files, and sends the lead's wakes. The desk board reads the file; it sends no wakes of its own.
+  // The owner's Declines live in the same file (the desk adds its own there too), so both views agree across restarts.
   const WAIT_FILE = join(home, "handoffs", "tasks", ".waiting.json"), PR_MS = 60_000, WHO_MS = 600_000;
-  let clock = {}, facts = {}, prevCols = null;
-  try { clock = JSON.parse(readFileSync(WAIT_FILE, "utf8")).clock ?? {}; } catch {}
+  let clock = {}, facts = {}, prevCols = null, declined = {};
+  const fileDeclined = () => { try { return JSON.parse(readFileSync(WAIT_FILE, "utf8")).declined ?? {}; } catch { return {}; } };
+  try { ({ clock = {}, declined = {} } = JSON.parse(readFileSync(WAIT_FILE, "utf8"))); } catch {}
+  // a Decline written since `from` (by the desk, or by a request while a pass ran) is kept over what memory has
+  const newer = (from) => { for (const [k, d] of Object.entries(fileDeclined())) if (d.at >= from && !(declined[k]?.at >= d.at)) declined[k] = d; };
+  const save = (at) => {
+    mkdirSync(dirname(WAIT_FILE), { recursive: true });
+    writeFileSync(`${WAIT_FILE}.tmp`, JSON.stringify({ at, prs: facts, clock, declined })); renameSync(`${WAIT_FILE}.tmp`, WAIT_FILE);
+  };
   const prRead = {}, whoOf = {};
   const prFacts = async (url) => {
     if (prRead[url] && Date.now() - prRead[url].at < PR_MS) return prRead[url].f;
@@ -83,7 +91,9 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
       if (!whoOf[key] || Date.now() - whoOf[key].at > WHO_MS) {
         const [repo, n] = ref.split("#"), h = await run("sh", ["-c", 'printf %s "$1" | bash "$2"', "sh", hookInput(repo, n, f.head, home), hook], env);
         const verdict = hookVerdict(h.stdout), who = landWho(verdict);
-        if (who) whoOf[key] = { who, why: verdict.why, at: Date.now() };
+        // customers see it: the lead raises the landing ask with a preview link (the plugin's own list, which the hook keeps too)
+        const preview = who === "owner" && (await run("work", ["pr-customer", repo, n], env)).code === 0;
+        if (who) whoOf[key] = { who: preview ? "preview" : who, why: verdict.why, at: Date.now() };
       }
       const w = whoOf[key], m = w?.why.match(/PR #\d+ (touches [^;.]+)/);
       if (w) Object.assign(f, { who: w.who }, w.who === "owner" && m ? { ownerWhy: `it ${m[1]}` } : {});
@@ -94,15 +104,16 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
     const [ts, tm] = await Promise.all([tasks(), terms()]), got = {};
     const urls = [...new Set(ts.flatMap((t) => t.cards.filter((c) => /^https:\/\/github\.com\//.test(c.pr ?? "") && c.state !== "done" && c.state !== "parked").map((c) => c.pr)))];
     await Promise.all(urls.map(async (u) => { const f = await prFacts(u); if (f) got[u] = f; }));
-    const at = new Date().toISOString(), r = boardClock({ tasks: ts, terms: tm, prs: got, prev: clock, prevCols, at });
+    const at = new Date().toISOString();
+    newer("");
+    const r = boardClock({ tasks: ts, terms: tm, prs: got, prev: clock, prevCols, declined, at });
     for (const w of r.wake) {
       const x = await run("work", ["task", "send", w.task, "lead", w.text], env);
       if (x.code === 0) for (const k of w.keys) r.clock[k] = { ...r.clock[k], told: at };
       else console.error(`wake ${w.task} (exit ${x.code}): ${x.stderr.trim()}`); // untold: the next pass tries again
     }
-    facts = got; clock = r.clock; prevCols = r.cols;
-    mkdirSync(dirname(WAIT_FILE), { recursive: true });
-    writeFileSync(`${WAIT_FILE}.tmp`, JSON.stringify({ at, prs: facts, clock })); renameSync(`${WAIT_FILE}.tmp`, WAIT_FILE);
+    facts = got; clock = r.clock; prevCols = r.cols; declined = r.declined;
+    newer(at); save(at);
   };
   let chain = Promise.resolve();
   const watch = () => (chain = chain.then(pass).catch((e) => console.error(`watch: ${e?.message ?? e}`)));
@@ -113,7 +124,7 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
     const [ts, tm] = await Promise.all([tasks(), terms()]), asks = await landList(), now = Date.now();
     return { at: now, land: { running: landing, last: landLast, asks },
       tasks: await Promise.all(ts.map(async (t) => {
-      const g = columns(t, { terms: tm, prs: facts, waits: clock, now });
+      const g = columns(t, { terms: tm, prs: facts, waits: clock, declined, now });
       const gateOf = (x) => (x ? { kind: x.kind, text: x.text, at: x.at, headline: headline(x.text), links: gateLinks(x.text).map((l) => ({ label: l.label, href: safeHref(l.url) })).filter((l) => l.href), commands: gateCommands(x.text),
         ...(x.kind === "answer" ? { parts: answerParts(x.text) } : {}), ...(Array.isArray(x.questions) ? { questions: x.questions } : {}) } : null);
       const card = async (c) => {
@@ -196,11 +207,13 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
           await first;
           const t = (await tasks()).find((x) => x.id === k.task), c = t?.cards.find((x) => x.id === k.card);
           if (!c) return send(res, 404, { error: "no such card in an open task" });
-          if (!columns(t, { terms: await terms(), prs: facts, waits: clock }).needs.some((x) => x.id === c.id && x.col === "land"))
+          if (!columns(t, { terms: await terms(), prs: facts, waits: clock, declined }).needs.some((x) => x.id === c.id && x.col === "land"))
             return send(res, 409, { error: "this card's PR is not one only you may land; its lead or its CI has it" });
           const opts = { exec: (cmd, args) => run(cmd, args, env), hook, cwd: home };
           if (b.action === "decline") {
             const out = await landCard(t, c, facts[c.pr], { ...opts, hold: text });
+            // the card now waits on its session to act on the reason, until its PR gets a new head
+            if (out.ok) { const at = new Date().toISOString(); declined[`${t.id}/${c.id}`] = { pr: c.pr, head: facts[c.pr].head, reason: text, at }; save(at); }
             return send(res, out.ok ? 200 : 409, out.ok ? { ok: true, msg: out.msg } : { error: out.msg });
           }
           const id = `${t.id}/${c.id}`; landing = id; landLast = null; landCache = null;

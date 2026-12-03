@@ -7,7 +7,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, openOverlay, nextCommand, notify, theme, home } from "herdr";
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, cliArgv, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, waitLine, landCard } from "./lib.js";
+import { declineArgs, COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, cliArgv, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, waitLine, landCard } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000, MCP_MS = 120_000, LAND_MS = 30_000;
@@ -191,8 +191,15 @@ export default class TaskBoard extends View {
     if (this.landing) return;
     this.landing = `${tk.id}/${c.id}`; this.flash = `${hold ? "holding" : "landing"}: ${c.title}`; cx.notify();
     try {
-      const out = await landCard(tk, c, this.waits?.prs?.[c.pr], { exec, hook: `${home()}/${LAND_HOOK}`, cwd: home(), hold, say: (msg) => { this.flash = msg; cx.notify(); } });
+      const f = this.waits?.prs?.[c.pr], out = await landCard(tk, c, f, { exec, hook: `${home()}/${LAND_HOOK}`, cwd: home(), hold, say: (msg) => { this.flash = msg; cx.notify(); } });
       this.flash = out.msg;
+      // a Decline goes in the clock file, where the web server keeps it until the PR gets a new head
+      if (hold && out.ok) {
+        const d = { pr: c.pr, head: f.head, reason: hold, at: new Date().toISOString() };
+        const r = await exec(...declineArgs(`${home()}/handoffs/tasks/.waiting.json`, `${tk.id}/${c.id}`, d)).catch(() => null);
+        if (r?.code === 0) (this.waits ??= {}).declined = { ...this.waits.declined, [`${tk.id}/${c.id}`]: d };
+        else this.flash = `held, but the board did not record it: ${lastLine(r)}`;
+      }
     } finally { this.landing = null; this.landViews = {}; this.landAt = 0; this.readLand(cx); cx.notify(); }
   }
 
@@ -285,7 +292,7 @@ export default class TaskBoard extends View {
   terms() { return Object.fromEntries(terminals().map((t) => [t.address, { address: t.address, state: t.state, status: t.status }])); }
   // PR facts from the clock file win over the bare state read here; the bare state keeps Done working while the web server is down
   prStates() { return { ...Object.fromEntries(Object.entries(this.prs).map(([u, v]) => [u, v.state])), ...(this.waits?.prs ?? {}) }; }
-  groups(t) { return columns(t, { terms: this.terms(), prs: this.prStates(), waits: this.waits?.clock ?? {} }); }
+  groups(t) { return columns(t, { terms: this.terms(), prs: this.prStates(), waits: this.waits?.clock ?? {}, declined: this.waits?.declined ?? {} }); }
 
   // the new-task box starts an ask that answers first (kuchbhi#1452); Start lead and Groom pass their line and start a lead
   start(cx, given) {

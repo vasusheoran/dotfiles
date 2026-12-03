@@ -20,7 +20,8 @@ const TASKS = [{ id: "device-apps", line: "Device apps (o/r#11)", cwd: ws, state
     { id: "c5", title: "Stuck at a prompt", issue: "o/r#1440", state: "started", terminal: "t5", session: null, decisions: [] },
     { id: "c6", title: "Stage rollup", issue: "o/r#1424", state: "started", terminal: "t6", session: null, pr: "https://github.com/o/r/pull/31", decisions: [] },
     { id: "c7", title: "Workflow lint", issue: "o/r#1442", state: "started", terminal: "t7", session: null, pr: "https://github.com/o/r/pull/32", decisions: [] },
-    { id: "c8", title: "Fuzz step", issue: "o/r#1433", state: "started", terminal: "t8", session: null, pr: "https://github.com/o/r/pull/33", decisions: [] }] },
+    { id: "c8", title: "Fuzz step", issue: "o/r#1433", state: "started", terminal: "t8", session: null, pr: "https://github.com/o/r/pull/33", decisions: [] },
+    { id: "c9", title: "Pricing copy", issue: "o/r#1450", state: "started", terminal: "t8", session: null, pr: "https://github.com/o/r/pull/34", decisions: [] }] },
   { id: "why-totp", line: "why is TOTP failing?", kind: "ask", cwd: ws, state: "open", finish: "",
     lead: { terminal: null, session: null, gate: { kind: "answer", text: "Two seeds.\nRecommend: close this.\nDetails:\nVault paths differ", at: "z#1" }, decisions: [] }, cards: [] }];
 const H = "a".repeat(40), H3 = "c".repeat(40);
@@ -33,7 +34,8 @@ before(async () => {
   mkdirSync(bin); mkdirSync(join(ws, "reels"), { recursive: true }); writeFileSync(join(ws, "reels", "r1.mp4"), "0123456789");
   writeFileSync(join(ws, "page.html"), "<script>fetch('/api/act')</script>"); writeFileSync(join(ws, "locked.txt"), "x"); chmodSync(join(ws, "locked.txt"), 0);
   const fake = (name, body) => { writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> "${log}"\n${body}\n`); chmodSync(join(bin, name), 0o755); };
-  fake("work", `case "$1 $2" in "task ls") cat "${join(dir, "tasks.json")}";; "ask open") cat "${join(dir, "asks.json")}";; "ask pending") cat "${join(dir, "pending.jsonl")}";; "ask ask") echo a-50;; "ask answer") case "$*" in *"--key a"*) touch "${join(dir, "approved")}";; esac;; esac; exit 0`);
+  fake("work", `[ "$1" = pr-customer ] && { [ "$3" = 34 ]; exit $?; }
+case "$1 $2" in "task ls") cat "${join(dir, "tasks.json")}";; "ask open") cat "${join(dir, "asks.json")}";; "ask pending") cat "${join(dir, "pending.jsonl")}";; "ask ask") echo a-50;; "ask answer") case "$*" in *"--key a"*) touch "${join(dir, "approved")}";; esac;; esac; exit 0`);
   fake("hc", `case "$1" in ls) echo '{"terminals":[{"address":"t1","name":"device-apps-lead","state":"live","status":"idle"},{"address":"t2","name":"device-apps-c2","state":"live","status":"working"},{"address":"t5","name":"device-apps-c5","state":"live","status":"blocked"},{"address":"t6","state":"live","status":"idle"},{"address":"t7","state":"live","status":"idle"},{"address":"t8","state":"live","status":"idle"}]}';; read) echo "screen of $2";; esac`);
   fake("gh", `case "$1 $2" in "project item-list") cat "${join(dir, "items.json")}";; "api graphql") cat "${join(dir, "epics.json")}";; "pr view") n=\${3##*/}; if [ -f "${join(dir, "prs")}/$n.json" ]; then cat "${join(dir, "prs")}/$n.json"; else cat "${join(dir, "pr.json")}"; fi;; "issue view") [ "$3" = 11 ] && printf %s '{"body":"Sort the categories.\\n\\nEnds when #12 is closed."}' || exit 1;; esac`);
   writeFileSync(join(dir, "pending.jsonl"), JSON.stringify({ card: "zakshahq/kuchbhi#12", title: "Which list first?", open: true }) + "\n");
@@ -46,6 +48,8 @@ before(async () => {
   writeFileSync(join(dir, "prs", "32.json"), JSON.stringify({ state: "OPEN", headRefOid: H3, statusCheckRollup: [{ conclusion: "SUCCESS" }] }));
   writeFileSync(join(dir, "prs", "33.json"), JSON.stringify({ state: "OPEN", headRefOid: H3, statusCheckRollup: [{ conclusion: "SUCCESS" }] }));
   writeFileSync(join(dir, "verdict-32.json"), verdict("deny", "refused: PR #32 touches protected or customer-facing files; only the owner lands it. Put a merge ask on the screen"));
+  writeFileSync(join(dir, "prs", "34.json"), JSON.stringify({ state: "OPEN", headRefOid: H3, statusCheckRollup: [] }));
+  writeFileSync(join(dir, "verdict-34.json"), verdict("deny", "refused: PR #34 touches protected or customer-facing files; only the owner lands it. Put a merge ask on the screen"));
   writeFileSync(join(dir, "verdict-33.json"), verdict("deny", "refused: no merge-ok record for PR #33"));
   writeFileSync(join(dir, "verdict.json"), verdict("allow"));
   writeFileSync(join(dir, "tasks.json"), JSON.stringify(TASKS));
@@ -283,6 +287,8 @@ test("no card is In review: CI running stays in Working with its line, a PR only
   assert.deepEqual([c6.col, c6.line], ["ci", "CI running · 1 of 3 checks done"]);
   assert.deepEqual([c7.col, c7.kind], ["land", "land"]); assert.match(c7.line, /^Only you may land it: /);
   assert.equal(c8.col, "lead"); assert.match(c8.line, /^Waiting on the lead to land, /);
+  const c9 = t.working.find((c) => c.id === "c9");
+  assert.deepEqual([c9.col, c9.line], ["lead", "Needs a preview link: the lead raises the landing ask"], "a customer-facing PR is the lead's to ask, with a preview link");
 });
 
 test("a card waiting on the lead wakes it once; the clock file keeps since and told, and a restarted server tells nobody again", async () => {
@@ -291,7 +297,7 @@ test("a card waiting on the lead wakes it once; the clock file keeps since and t
   const s1 = await again();
   try {
     await s1.watch();
-    assert.deepEqual(sends(), ["work task send device-apps lead Board: c8 (Fuzz step): its PR is green and yours to land. Land it."]);
+    assert.deepEqual(sends(), ["work task send device-apps lead Board: c8 (Fuzz step): its PR is green and yours to land. Land it. c9 (Pricing copy): its PR is customer-facing. Raise its landing ask with a preview link."]);
     await s1.watch();
   } finally { s1.close(); }
   const c = readClock().clock["device-apps/c8"];
@@ -341,4 +347,27 @@ test("Decline on a Land card needs a reason, holds it and tells the card; a bad 
   assert.match(calls, /^work task send device-apps c7 The owner held PR o\/r#32: not before the release$/m);
   assert.doesNotMatch(calls, /pr merge/);
   assert.equal((await post("/api/land", { task: "../x", card: "c7", action: "land" }, { cookie })).status, 400);
+});
+
+const fresh = async () => {
+  const s2 = await start({ host: "127.0.0.1", port: 0, allow: ["127.0.0.1"], passFile: join(dir, "pass.hash"), roots: [ws], path: `${bin}:/usr/bin:/bin`, home: dir, tickMs: 600_000, watchMs: 600_000 });
+  const b = `http://127.0.0.1:${s2.address().port}`, h = { "content-type": "application/json", origin: `http://127.0.0.1:${s2.address().port}` };
+  const cookie = (await fetch(b + "/api/login", { method: "POST", headers: h, body: JSON.stringify({ pass: "open sesame" }) })).headers.get("set-cookie").split(";")[0];
+  try { return await (await fetch(b + "/api/state", { headers: { cookie } })).json(); } finally { s2.close(); }
+};
+
+test("a declined card leaves Needs you: it waits on the card in Working, the decline survives a restart, and a new head brings Land back", async () => {
+  const s = await (await fetch(base + "/api/state", { headers: { cookie: await login() } })).json(), c7 = s.tasks[0].working.find((c) => c.id === "c7");
+  assert.deepEqual([c7.col, c7.line], ["lead", "Declined: not before the release, waiting on the card"]);
+  assert.ok(!s.tasks[0].needs.some((c) => c.id === "c7"));
+  const d = readClock().declined["device-apps/c7"];
+  assert.deepEqual([d.pr, d.head, d.reason], ["https://github.com/o/r/pull/32", H3, "not before the release"]); assert.ok(d.at);
+  assert.equal((await fresh()).tasks[0].working.find((c) => c.id === "c7").line, "Declined: not before the release, waiting on the card", "after a restart");
+  const H4 = "e".repeat(40);
+  writeFileSync(join(dir, "prs", "32.json"), JSON.stringify({ state: "OPEN", headRefOid: H4, statusCheckRollup: [{ conclusion: "SUCCESS" }] }));
+  try {
+    const n = (await fresh()).tasks[0].needs.find((c) => c.id === "c7");
+    assert.deepEqual([n.col, n.kind], ["land", "land"], "the card pushed a fix");
+    assert.equal(readClock().declined["device-apps/c7"], undefined);
+  } finally { writeFileSync(join(dir, "prs", "32.json"), JSON.stringify({ state: "OPEN", headRefOid: H3, statusCheckRollup: [{ conclusion: "SUCCESS" }] })); }
 });

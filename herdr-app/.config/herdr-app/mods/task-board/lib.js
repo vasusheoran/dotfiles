@@ -8,19 +8,24 @@ export const COLUMNS = [["queued", "Queued"], ["working", "Working"], ["needs", 
 const INTO = { ci: "working", lead: "working", land: "needs", stuck: "needs", parked: "done" };
 export const STUCK_MS = 30 * 60_000;
 
-// what a card with nothing running waits on: its CI (ci), the owner (owner), or the lead (failed, green, unknown, stalled).
-// pr = the PR's facts from the web server ({state, checks, who}), or a bare state string when only that was read
-export function waitOn(c, pr) {
+// what a card with nothing running waits on: its CI (ci), the owner (owner), or the lead (failed, green, unknown, stalled, and
+// declined: the owner held this head; preview: customers see it, so the lead's landing ask needs a preview link).
+// pr = the PR's facts from the web server ({state, head, checks, who}), or a bare state string when only that was read;
+// held = the card's decline from the clock file ({pr, head, reason, at})
+export function waitOn(c, pr, held) {
   const p = typeof pr === "string" ? { state: pr } : pr;
   if (!c.pr || p?.state !== "OPEN") return "stalled";
   if (p.checks === "running") return "ci";
   if (p.checks === "failed") return "failed";
+  // a decline holds until the PR gets a new head: the card pushed a fix
+  if (held && held.pr === c.pr && held.head === p.head) return "declined";
   if (p.checks !== "green") return "unknown";
-  return p.who === "owner" ? "owner" : p.who === "lead" ? "green" : "unknown";
+  return { owner: "owner", lead: "green", preview: "preview" }[p.who] ?? "unknown";
 }
 
-// column(card, {term, pr, wait, now}): term = the card's terminal from terminals() (null when gone), pr as waitOn, wait = its clock entry
-export function column(c, { term, pr, wait, now = Date.now() } = {}) {
+// column(card, {term, pr, wait, held, now}): term = the card's terminal from terminals() (null when gone), pr and held as waitOn,
+// wait = its clock entry
+export function column(c, { term, pr, wait, held, now = Date.now() } = {}) {
   if (c.gate) return "needs";
   if (c.state === "done") return "done";
   if (c.state === "parked") return "parked";
@@ -30,7 +35,7 @@ export function column(c, { term, pr, wait, now = Date.now() } = {}) {
   // a merged PR finishes the card only once its session stops working: a card can land one PR and start the next
   if ((typeof pr === "string" ? pr : pr?.state) === "MERGED" && !(alive && term.status === "working")) return "done";
   if (alive && term.status === "working") return "working";
-  const w = waitOn(c, pr);
+  const w = waitOn(c, pr, held);
   if (w === "ci") return "ci";
   if (w === "owner") return "land";
   // only the clock of this same wait counts: a card that moved on to another wait starts again
@@ -45,12 +50,13 @@ export function taskBadge(cols) {
 
 // columns(task, {terms, prs, waits, now}): cards grouped by column, each with its col, and for a waiting card why, its clock entry
 // (waits: the web server's clock, keyed "<task>/<card>") and its checks. The lead's own gate shows as a Needs-you card with id "lead".
-export function columns(task, { terms = {}, prs = {}, waits = {}, now = Date.now() } = {}) {
+export function columns(task, { terms = {}, prs = {}, waits = {}, declined = {}, now = Date.now() } = {}) {
   const g = Object.fromEntries(COLUMNS.map(([k]) => [k, []]));
   for (const c of task.cards ?? []) {
-    const pr = c.pr ? prs[c.pr] : undefined, wait = waits[`${task.id}/${c.id}`];
-    const col = column(c, { term: c.terminal ? terms[c.terminal] ?? null : null, pr, wait, now });
-    const extra = ["ci", "lead", "land", "stuck"].includes(col) ? { why: waitOn(c, pr), ...(wait ? { wait } : {}),
+    const pr = c.pr ? prs[c.pr] : undefined, wait = waits[`${task.id}/${c.id}`], held = declined[`${task.id}/${c.id}`];
+    const col = column(c, { term: c.terminal ? terms[c.terminal] ?? null : null, pr, wait, held, now });
+    const why = waitOn(c, pr, held);
+    const extra = ["ci", "lead", "land", "stuck"].includes(col) ? { why, ...(wait ? { wait } : {}), ...(why === "declined" ? { held } : {}),
       ...(pr?.total !== undefined ? { checks: { done: pr.done, total: pr.total } } : {}), ...(pr?.ownerWhy ? { ownerWhy: pr.ownerWhy } : {}) } : {};
     g[INTO[col] ?? col].push({ ...c, col, ...extra });
   }
@@ -85,15 +91,21 @@ export function logPath(home, cwd, session) {
 
 // the line a lead gets for one card, by what the card waits on
 const WAKE = { green: ": its PR is green and yours to land. Land it.", failed: ": its PR checks failed. Get them fixed.",
-  stalled: " is idle with nothing to show. Check on it.", unknown: ": the board cannot read its PR checks. Look at the PR.", done: " is done." };
+  stalled: " is idle with nothing to show. Check on it.", unknown: ": the board cannot read its PR checks. Look at the PR.", done: " is done.",
+  preview: ": its PR is customer-facing. Raise its landing ask with a preview link.", declined: ": the owner declined its PR. See that the card acts on the reason." };
 export const wakeLine = (id, title, why) => `${id} (${title})${WAKE[why] ?? ` is ${why}.`}`;
 
 // The one clock (kuchbhi#1474), kept by the web server in a file next to the task files: per card that waits on the lead, why,
 // since when and when the lead was told. The same wait keeps its entry; another wait starts a new one; no wait drops it.
 // A card that turns done is told once too; the first look after a start (prevCols null) tells nobody a card is done.
-export function boardClock({ tasks, terms = {}, prs = {}, prev = {}, prevCols = null, at }) {
-  const waits = {}, cols = {}, clock = {}, wake = [];
-  for (const t of tasks) for (const c of Object.values(columns(t, { terms, prs })).flat()) {
+// declined (the owner's Declines, keyed like the clock) is kept while its card's PR still has the declined head, or is not read yet.
+export function boardClock({ tasks, terms = {}, prs = {}, prev = {}, prevCols = null, declined = {}, at }) {
+  const waits = {}, cols = {}, clock = {}, wake = [], kept = {};
+  for (const [k, d] of Object.entries(declined)) {
+    const [tid, cid] = k.split("/"), c = tasks.find((t) => t.id === tid)?.cards.find((x) => x.id === cid);
+    if (c?.pr === d.pr && (!prs[d.pr]?.head || prs[d.pr].head === d.head)) kept[k] = d;
+  }
+  for (const t of tasks) for (const c of Object.values(columns(t, { terms, prs, declined: kept })).flat()) {
     if (c.id === "lead") continue;
     const k = `${t.id}/${c.id}`; cols[k] = c.col;
     if (c.col === "lead") waits[k] = c.why;
@@ -106,18 +118,25 @@ export function boardClock({ tasks, terms = {}, prs = {}, prev = {}, prevCols = 
     const line = (k) => { const id = k.slice(t.id.length + 1); return wakeLine(id, t.cards.find((c) => c.id === id)?.title ?? id, clock[k].why); };
     wake.push({ task: t.id, keys, text: `Board: ${keys.map(line).join(" ")}` });
   }
-  return { clock, cols, wake };
+  return { clock, cols, wake, declined: kept };
 }
+
+// the command that adds one Decline to the clock file beside what the web server wrote (the desk has no file access of its own)
+export const declineArgs = (file, key, d) => ["sh", ["-c", '[ -f "$1" ] || echo "{}" > "$1"; jq --arg k "$2" --argjson d "$3" \'.declined[$k] = $d\' "$1" > "$1.d$$" && mv "$1.d$$" "$1"',
+  "sh", file, key, JSON.stringify(d)]];
 
 // a waiting card's line: what runs, or who it waits on and when they were told
 const mins = (iso, now) => Math.floor((now - Date.parse(iso)) / 60000);
 const LEAD_WAIT = { green: "Waiting on the lead to land", failed: "Checks failed, waiting on the lead", stalled: "Idle, waiting on the lead", unknown: "Checks unclear, waiting on the lead" };
-const STUCK_END = { green: "hasn't landed it.", failed: "the checks still fail.", stalled: "the card is still idle.", unknown: "nothing moved." };
+const STUCK_END = { green: "hasn't landed it.", failed: "the checks still fail.", stalled: "the card is still idle.", unknown: "nothing moved.",
+  declined: "the card has not acted on it.", preview: "hasn't raised the landing ask." };
 export function waitLine(c, now = Date.now()) {
   if (c.col === "ci") return c.checks?.total ? `CI running · ${c.checks.done} of ${c.checks.total} checks done` : "CI running";
   if (c.col === "land") return `Only you may land it${c.ownerWhy ? `: ${c.ownerWhy}` : ""}.`;
   if (c.col === "stuck") return `The lead was told ${mins(c.wait?.told ?? c.wait?.since, now)} min ago and ${STUCK_END[c.why] ?? "nothing moved."}`;
   if (c.col !== "lead") return "";
+  if (c.why === "declined") return `Declined: ${c.held?.reason ?? "no reason given"}, waiting on the card`;
+  if (c.why === "preview") return "Needs a preview link: the lead raises the landing ask";
   const told = c.wait?.told, m = told ? mins(told, now) : null;
   return `${LEAD_WAIT[c.why] ?? "Waiting on the lead"}${!c.wait ? "" : !told ? ", not told yet: it is busy" : m < 1 ? ", told just now" : `, told ${m} min ago`}`;
 }
