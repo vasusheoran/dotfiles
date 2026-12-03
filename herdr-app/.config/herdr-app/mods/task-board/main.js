@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, openOverlay, nextCommand, notify, theme, home } from "herdr";
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, landGates, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel } from "./lib.js";
+import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, landGates, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel, questionsLeft, answerArgs } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000, MCP_MS = 120_000, LAND_MS = 30_000;
@@ -43,7 +43,8 @@ export default class TaskBoard extends View {
     this.leadInput.on("submit", (_e, c) => {
       const text = this.leadInput.value().trim(), tk = this.tasks.find((x) => x.id === this.sel); if (!text || !tk) return;
       this.leadInput.set_value("");
-      this.act([tk.lead?.gate?.kind === "question" ? "answer" : "send", tk.id, "lead", text], "sent to the lead", c);
+      const lg = tk.lead?.gate;
+      this.act(lg?.kind === "question" ? answerArgs(tk.id, "lead", lg, text) : ["send", tk.id, "lead", text], "sent to the lead", c);
     });
     this.answer.on("submit", (_e, c) => this.send(c));
     this.h = cx.focus_handle(); this.selId = null; this.focusSeen = null;
@@ -138,15 +139,15 @@ export default class TaskBoard extends View {
       const key = `${t.id}/${id}`, q = x?.gate?.kind === "question";
       if (!x?.gate) continue;
       const old = ctx[key];
-      ctx[key] = { task: t.id, card: id, question: q, at: x.gate.at };
+      ctx[key] = { task: t.id, card: id, question: q, at: x.gate.at, gate: x.gate };
       // a replaced gate gets an empty box; a new kind gets a new box, for its own placeholder
       if (inputs[key] && old?.at !== x.gate.at) { if (old?.question === q) inputs[key].set_value(""); else delete inputs[key]; }
       if (inputs[key]) continue;
-      inputs[key] = InputState.new({ placeholder: q ? "Your answer, then ↵" : x.gate.kind === "answer" ? "Ask more or redirect, then ↵" : "Ask (↵), or a note for Approve / Decline" });
+      inputs[key] = InputState.new({ placeholder: questionsLeft(x.gate) ? "Something else, then ↵" : q ? "Your answer, then ↵" : x.gate.kind === "answer" ? "Ask more or redirect, then ↵" : "Ask (↵), or a note for Approve / Decline" });
       inputs[key].on("submit", (_e, cx) => {
         const text = inputs[key].value().trim(), c = ctx[key]; if (!text) return;
         inputs[key].set_value("");
-        this.act([c.question ? "answer" : "send", c.task, c.card, text], `sent to ${c.card}`, cx);
+        this.act(c.question ? answerArgs(c.task, c.card, c.gate, text) : ["send", c.task, c.card, text], `sent to ${c.card}`, cx);
       });
     }
   }
@@ -587,7 +588,7 @@ export default class TaskBoard extends View {
     const replying = c.id !== "lead" && this.reply?.task === tk.id && this.reply?.card === c.id, open = !!this.expanded?.[key], links = gateLinks(g?.text), long = !!g && headline(g.text) !== g.text.trim();
     const acts = [];
     if (tk.state !== "open") return this.closedCard(t, tk, c, tag);
-    const kind = askKind(c), ans = kind === "answer" ? answerParts(g.text) : null, more = ans ? !!ans.details || gateCommands(g.text).length > 0 : long;
+    const ql = questionsLeft(g), kind = askKind(c), ans = kind === "answer" ? answerParts(g.text) : null, more = ans ? !!ans.details || gateCommands(g.text).length > 0 : long;
     if (c.terminal) acts.push(this.btn(t, `${key}:peek`, "Peek", () => run("terminal.peek", { terminal: c.terminal }), kind === "command"));
     if (c.col === "queued") acts.push(this.btn(t, `${key}:start`, "Start now", (cx) => this.act(["card", "start", tk.id, c.id], `started ${c.id}`, cx)));
     if (kind === "answer") acts.push(this.btn(t, `${key}:ok`, "Proceed", (cx) => this.decide(key, "approve", tk, c, g, cx), true));
@@ -604,7 +605,18 @@ export default class TaskBoard extends View {
       .when(kind === "command", (e) => e.child(sans(12, t.foreground, "Waiting at a prompt in its terminal, often a command to approve. Peek to answer it.").w_full()))
       .child(h_flex().w_full().gap(6).child(mono(10, t.dim, tag).flex_1().min_w(0).truncate()).when(c.col === "working", (e) => e.child(mono(10, t.dim, ago(c.created, Date.now())).flex_none())))
       .when(!!g && !!lastAnswer(c), (e) => e.child(sans(11, t.dim, lastAnswer(c)).w_full().truncate()))
-      .when(!!g && kind !== "answer", (e) => e.child(sans(12, t.foreground, `${g.kind}: ${open ? g.text : headline(g.text)}`).w_full()))
+      .when(!!g && kind !== "answer" && !ql, (e) => e.child(sans(12, t.foreground, `${g.kind}: ${open ? g.text : headline(g.text)}`).w_full()))
+      // a question gate (kuchbhi#1469): its context, then each question with its options; one tap answers that question
+      .when(!!ql, (e) => e.child(h_flex().w_full().gap(6).child(sans(12, t.foreground, open ? g.text : headline(g.text)).flex_1().min_w(0))
+          .child(mono(10, t.accent, `${ql.total - ql.left} of ${ql.total} answered`).flex_none()))
+        .children(g.questions.map((qq, i) => qq.pick != null
+          ? sans(11, t.working, `✓ ${qq.q} · ${qq.pick}`).w_full()
+          : v_flex().w_full().gap(3).pt(4).border_t(1).border_color(t.border)
+            .child(sans(12, t.foreground, `${i + 1}. ${qq.q}`).font_semibold().w_full())
+            .when(!!qq.why, (e) => e.child(sans(11, t.muted, qq.why).w_full()))
+            .child(h_flex().w_full().flex_wrap().gap(4).children(qq.options.map((o, j) =>
+              this.btn(t, `${key}:q${i}o${j}`, o.recommended ? `${o.label} · recommended` : o.label,
+                (cx) => this.act(answerArgs(tk.id, c.id, g, o.label, i), `answered ${c.id} question ${i + 1}`, cx), o.recommended)))))))
       .when(!!ans, (e) => e.child(sans(12, t.foreground, ans.answer).w_full())
         .when(!!ans.recommend, (e) => e.child(sans(12, t.accent, `Recommend: ${ans.recommend}`).w_full()))
         .when(open && !!ans.details, (e) => e.child(sans(11, t.muted, ans.details).w_full())))

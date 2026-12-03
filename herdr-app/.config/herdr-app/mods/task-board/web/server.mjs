@@ -71,7 +71,7 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
       tasks: await Promise.all(ts.map(async (t) => {
       const g = columns(t, { terms: tm, prs: {} });
       const gateOf = (x) => (x ? { kind: x.kind, text: x.text, at: x.at, headline: headline(x.text), links: gateLinks(x.text).map((l) => ({ label: l.label, href: safeHref(l.url) })).filter((l) => l.href), commands: gateCommands(x.text),
-        ...(x.kind === "answer" ? { parts: answerParts(x.text) } : {}) } : null);
+        ...(x.kind === "answer" ? { parts: answerParts(x.text) } : {}), ...(Array.isArray(x.questions) ? { questions: x.questions } : {}) } : null);
       const card = async (c) => {
         const words = c.id === "lead" ? null : await said(t.cwd, c.session);
         return { id: c.id, title: c.title, issue: c.issue ?? null, col: c.col, terminal: c.terminal ?? null, name: tm[c.terminal]?.name ?? null,

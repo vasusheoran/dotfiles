@@ -459,3 +459,20 @@ export function decisionLines(card) {
     return m ? `${d.kind}: ${m[1]}${m[2] ? `, ${m[2]}` : ""}` : `Q: ${headline(d.text)} → ${d.answer}`;
   });
 }
+
+// a question gate's questions (kuchbhi#1469): how many wait, of how many, and the index of the first that waits;
+// null for a gate without questions
+export function questionsLeft(g) {
+  const qs = g?.questions;
+  if (!Array.isArray(qs) || !qs.length) return null;
+  const open = qs.map((q, i) => (q.pick == null ? i : -1)).filter((i) => i >= 0);
+  return { left: open.length, total: qs.length, next: open.length ? open[0] : -1 };
+}
+
+// the task command that answers a gate: one question by its index (typed text goes to the first that waits), or the
+// whole gate when it has no questions
+export function answerArgs(task, card, g, text, i) {
+  const ql = questionsLeft(g);
+  if (!ql) return ["answer", task, card, text];
+  return ["answer", task, card, "--q", String((i ?? ql.next) + 1), text];
+}

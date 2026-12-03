@@ -128,6 +128,7 @@ function cardRow(c, need) {
   return `<button class="card${need ? " need" : ""}" data-card="${esc(c.id)}">${need ? kindBadge(c.kind) : ""}<div class="ttl">${esc(c.title)}</div>
     ${meta ? `<div class="meta">${esc(meta)}</div>` : ""}
     ${c.gate?.parts ? `<div class="q">${esc(c.gate.parts.answer)}</div>${c.gate.parts.recommend ? `<div class="q rec">Recommend: ${esc(c.gate.parts.recommend)}</div>` : ""}`
+      : c.gate?.questions ? `<div class="q">${esc(c.gate.headline)} · ${c.gate.questions.filter((x) => x.pick != null).length} of ${c.gate.questions.length} answered</div>`
       : c.gate ? `<div class="q">${esc(c.gate.kind)}: ${esc(c.gate.headline)}</div>` : c.kind === "command" ? `<div class="q">${COMMAND}</div>` : c.now ? `<div class="now">Now · ${esc(c.now)}</div>` : ""}</button>`;
 }
 
@@ -187,13 +188,17 @@ function findIn(name) {
 }
 
 function detail(t, c) {
-  const g = c.gate, q = g?.kind === "question", ans = g?.parts;
+  const g = c.gate, q = g?.kind === "question", ans = g?.parts, qs = g?.questions;
+  const qhtml = (qs ?? []).map((x, i) => x.pick != null ? `<div class="meta msg">✓ ${esc(x.q)} · ${esc(x.pick)}</div>`
+    : `<div class="q msg" style="margin-top:8px">${i + 1}. ${esc(x.q)}</div>${x.why ? `<div class="meta msg">${esc(x.why)}</div>` : ""}
+      <div class="acts">${x.options.map((o) => `<button class="btn${o.recommended ? " pri" : ""}" data-do="pick" data-q="${i + 1}" data-label="${esc(o.label)}">${esc(o.label)}${o.recommended ? " · recommended" : ""}</button>`).join("")}</div>`).join("");
   const links = (g?.links ?? []).map((l) => `<a class="lk" href="${esc(l.href)}" target="_blank" rel="noopener">${/\.(mp4|mov|webm)$/i.test(l.href) ? "▶" : "↗"} ${esc(l.label)}</a>`).join("");
   const cmds = (g?.commands ?? []).map((x) => `<div class="cmd"><code>${esc(x)}</code><button class="lk" data-copy="${esc(x)}">Copy</button></div>`).join("");
-  const hint = ans ? "Ask more or redirect" : g ? (q ? "Your answer" : "A note for Approve, a reason for Decline, or a question") : "Tell this session something";
+  const hint = ans ? "Ask more or redirect" : qs ? "Something else" : g ? (q ? "Your answer" : "A note for Approve, a reason for Decline, or a question") : "Tell this session something";
   return `<main><button class="back" data-back>‹ Board</button>
     <div class="card${g ? " need" : ""}"><div class="ttl">${esc(c.title)}</div><div class="meta">${esc([c.id === "lead" ? null : c.id, c.issue].filter(Boolean).join(" · "))}</div>
       ${ans ? `<div class="q msg">${esc(ans.answer)}</div>${ans.recommend ? `<div class="q msg rec">Recommend: ${esc(ans.recommend)}</div>` : ""}${ans.details ? `<details style="margin-top:8px"><summary class="meta">Details</summary><div class="meta msg">${esc(ans.details)}</div></details>` : ""}${links ? `<div class="links">${links}</div>` : ""}${cmds}`
+        : qs ? `<div class="q msg">${esc(g.text)}</div><div class="meta">${qs.filter((x) => x.pick != null).length} of ${qs.length} answered</div>${qhtml}${links ? `<div class="links">${links}</div>` : ""}${cmds}`
         : g ? `<div class="q msg">${esc(g.kind)}: ${esc(g.text)}</div>${links ? `<div class="links">${links}</div>` : ""}${cmds}` : c.kind === "command" ? `<div class="q msg">${COMMAND}</div>` : c.now ? `<div class="now">Now · ${esc(c.now)}</div>` : ""}
       ${c.note ? `<div class="meta msg" style="margin-top:8px">${esc(c.note)}</div>` : ""}
       ${c.pr ? `<div class="links"><a class="lk" href="${esc(c.pr)}" target="_blank" rel="noopener">↗ PR</a></div>` : ""}</div>
@@ -339,6 +344,10 @@ document.addEventListener("click", (e) => {
   if (d.do === "screen") { S.view = "screen"; S.screen = null; render(); return readScreen(); }
   if (d.do === "status") return act({ action: "send", task: t.id, card: c.id, text: STATUS_ASK }, "Asked for status", "stay");
   if (d.do === "approve") return act({ action: "approve", task: t.id, card: c.id, at: c.gate.at, text }, c.gate.kind === "finish" ? "Approved: finish line agreed" : c.gate.kind === "answer" ? "Proceeding" : "Approved");
+  // one question of a question gate: a tapped option, or what was typed for the first question that waits
+  const nextQ = () => (c.gate?.questions ?? []).findIndex((x) => x.pick == null) + 1;
+  if (d.do === "pick") return act({ action: "answer", task: t.id, card: c.id, q: Number(d.q), text: d.label }, `Answered question ${d.q}`, "stay");
+  if (d.do === "answer" && c.gate?.questions) return text ? act({ action: "answer", task: t.id, card: c.id, q: nextQ(), text }, `Answered question ${nextQ()}`, "stay") : toast("Tap an option, or write something first", true);
   if (d.do === "decline") return text ? act({ action: "decline", task: t.id, card: c.id, at: c.gate.at, text }, "Declined") : toast("Write why in the box, then Decline", true);
   if (!text) return toast("Write something first", true);
   act({ action: d.do === "answer" ? "answer" : "send", task: t.id, card: c.id, text }, d.do === "answer" ? "Answered" : "Sent", d.do === "answer" ? "board" : "stay");
