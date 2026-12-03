@@ -338,8 +338,6 @@ export function landView(ask, views) {
 
 // a card's own landing gate (kinds pr and hooks): Approve tells the card, and its lead lands the PR
 const LAND_KINDS = ["pr", "hooks"];
-export const landGates = (tasks) => tasks.flatMap((t) => (t.cards ?? []).filter((c) => LAND_KINDS.includes(c.gate?.kind))
-  .map((c) => ({ task: t.id, line: t.line, card: c.id, title: c.title, gate: c.gate, headline: headline(c.gate.text), links: gateLinks(c.gate.text) })));
 
 // what a Needs-you card asks of the owner (kuchbhi#1451): land a PR, answer a prompt in its terminal (no gate: column() put it in
 // Needs because the terminal is blocked, often a command to approve), answer a question, or approve anything else
@@ -367,6 +365,9 @@ export const askExpired = (t, now, term) => t?.kind === "ask" && t.lead?.gate?.k
 
 // the landing asks that show in a task's Needs you: those whose epic the task's line names
 export const landFor = (line, asks) => asks.filter((a) => hasKey(String(line ?? ""), a.epic));
+
+// a landing ask shows in the Needs you of the task whose line names its epic; only one no open task names stays apart
+export const orphanLands = (tasks, asks) => asks.filter((a) => !tasks.some((t) => hasKey(String(t.line ?? ""), a.epic)));
 
 // the PRs Land lands, in the batch's order: not landed, not held
 export const landSteps = (ask, views) => ask.prs.filter((p) => !["landed", "held"].includes(prStatus(p, views[`${p.repo}#${p.pr}`])[0]));

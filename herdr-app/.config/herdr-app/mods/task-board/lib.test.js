@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, landGates, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, questionsLeft, answerArgs } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -474,15 +474,6 @@ test("an ask the lead answered for the owner cannot land: the hook needs the own
   assert.equal(v.landable, false); assert.equal(v.prs[0].status, "not-yours"); assert.match(v.prs[0].why, /owner/);
 });
 
-test("landing gates on cards (kind pr or hooks) join Ready to land; other gates stay in Needs you only", () => {
-  const tasks = [{ id: "t1", line: "Epic 18", cards: [
-    { id: "c4", title: "Fuzz step", gate: { kind: "pr", text: "Land PR #1431 on main? See https://github.com/o/r/pull/1431", at: "x#1" } },
-    { id: "c5", title: "Hook", gate: { kind: "hooks", text: "Land the hook change?", at: "x#2" } },
-    { id: "c6", title: "Q", gate: { kind: "question", text: "Rerun?", at: "x#3" } },
-    { id: "c7", title: "Idle", gate: null }] }];
-  assert.deepEqual(landGates(tasks).map((g) => [g.task, g.card, g.headline, g.links.map((l) => l.url)]),
-    [["t1", "c4", "Land PR #1431 on main?", ["https://github.com/o/r/pull/1431"]], ["t1", "c5", "Land the hook change?", []]]);
-});
 
 test("in a batch, landed and held PRs are skipped, a failed one can be tried again, and the steps keep the batch's order", () => {
   const a = ask({ state: "approved", prs: [
@@ -732,6 +723,13 @@ test("after a restart the board rebuilds a task from its file alone: no terminal
   const g = columns(task, { terms: {}, prs: { "pr/2": "OPEN", "pr/3": "MERGED" } });
   const at = Object.fromEntries(Object.entries(g).flatMap(([k, v]) => v.map((c) => [c.id, `${k}/${c.col}`])));
   assert.deepEqual(at, { c1: "working/stalled", c2: "review/review", c3: "done/done", c4: "queued/queued", c5: "done/done", c6: "needs/needs" });
+});
+
+test("only a landing ask that matches no open task stays outside a task's Needs you", () => {
+  const asks = [{ id: "a1", epic: "zakshahq/kuchbhi#11" }, { id: "a2", epic: "zakshahq/kuchbhi#18" }, { id: "a3", epic: "zakshahq/kuchbhi#99" }];
+  const tasks = [{ line: "Epic 11: Filtering (zakshahq/kuchbhi#11)" }, { line: "Epic 18: Main green (zakshahq/kuchbhi#18)" }];
+  assert.deepEqual(orphanLands(tasks, asks).map((a) => a.id), ["a3"]);
+  assert.deepEqual(orphanLands([], asks).map((a) => a.id), ["a1", "a2", "a3"]);
 });
 
 // kuchbhi#1469: a question gate holds 1 to 4 questions, each answered on its own
