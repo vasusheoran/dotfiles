@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -730,4 +730,21 @@ test("only a landing ask that matches no open task stays outside a task's Needs 
   const tasks = [{ line: "Epic 11: Filtering (zakshahq/kuchbhi#11)" }, { line: "Epic 18: Main green (zakshahq/kuchbhi#18)" }];
   assert.deepEqual(orphanLands(tasks, asks).map((a) => a.id), ["a3"]);
   assert.deepEqual(orphanLands([], asks).map((a) => a.id), ["a1", "a2", "a3"]);
+});
+
+// kuchbhi#1469: a question gate holds 1 to 4 questions, each answered on its own
+const QG = { kind: "question", text: "Tooling is down.", at: "a#1", questions: [
+  { q: "Password?", why: "vault MCP down", options: [{ label: "Vault CLI", recommended: true }, { label: "Wait" }], pick: "Vault CLI" },
+  { q: "Goodbye rows?", options: [{ label: "SSH SELECT", recommended: true }, { label: "Reconnect db MCP" }], pick: null }] };
+
+test("questionsLeft counts a gate's unanswered questions, and is null for a gate without questions", () => {
+  assert.deepEqual(questionsLeft(QG), { left: 1, total: 2, next: 1 });
+  assert.equal(questionsLeft({ kind: "question", text: "q?" }), null);
+  assert.equal(questionsLeft(null), null);
+});
+
+test("answerArgs answers one question by number, else the whole gate", () => {
+  assert.deepEqual(answerArgs("t", "c1", QG, "SSH SELECT", 1), ["answer", "t", "c1", "--q", "2", "--at", "a#1", "SSH SELECT"], "--at: a stale tap never answers a newer gate");
+  assert.deepEqual(answerArgs("t", "c1", QG, "ask Vasu first"), ["answer", "t", "c1", "--q", "2", "--at", "a#1", "ask Vasu first"], "typed text answers the first open question");
+  assert.deepEqual(answerArgs("t", "c1", { kind: "question", text: "q?" }, "yes"), ["answer", "t", "c1", "yes"]);
 });
