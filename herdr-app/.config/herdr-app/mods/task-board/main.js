@@ -226,6 +226,7 @@ export default class TaskBoard extends View {
   landCard(t, a, v, where) {
     const id = `${where}:land:${a.id}`;
     return v_flex().id(id).w_full().flex_none().p(8).gap(4).rounded(7).border_1().border_color(v.landable ? t.working : t.blocked).bg(t.raised)
+      .on_click((_e, cx) => cx.stop_propagation())
       .when(where === "needs", (e) => e.child(h_flex().child(this.kindBadge(t, "land", v.prs.length > 1 ? ` · ${v.prs.length} PRs` : ""))))
       .child(h_flex().w_full().gap(8).child(sans(12, t.foreground, v.title).font_semibold().flex_1().min_w(0).truncate()).child(mono(10, t.dim, ago(v.ts, Date.now())).flex_none()))
       .when(!!v.why, (e) => e.child(sans(11, t.muted, `Why you: ${v.why}`).w_full().truncate()))
@@ -492,7 +493,7 @@ export default class TaskBoard extends View {
     return v_flex().id("lead").w_full().gap(6).p(6).rounded(6).border_1().border_color(t.working).when(this.selId === "@lead", (e) => e.bg(t.selected)).child(top)
       .on_click((_e, cx) => { cx.stop_propagation(); this.select("@lead"); cx.notify(); })
       .when(!folded && !!full, (e) => e.child(sans(12, t.foreground, full).w_full().max_h(126).overflow_hidden()))
-      .when(!folded, (e) => e.child(div().id("lead:box").w_full().on_click((_e, cx) => cx.stop_propagation()).child(Input.new(this.leadInput).w_full().h(28).px(6).rounded(5).border_1().border_color(t.border).bg(t.background).text_size(12))));
+      .when(!folded, (e) => e.child(div().id("lead:box").w_full().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.leadInput).w_full().h(28).px(6).rounded(5).border_1().border_color(t.border).bg(t.background).text_size(12))));
   }
 
   // the board's keyboard: bare keys act only while the board itself has the keyboard; Esc leaves a text box
@@ -549,7 +550,7 @@ export default class TaskBoard extends View {
 
   // the reply input, with a way out
   replyBox(t) {
-    return h_flex().id("reply").w_full().gap(4).items_center().on_click((_e, cx) => cx.stop_propagation())
+    return h_flex().id("reply").w_full().gap(4).items_center().on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .child(Input.new(this.answer).flex_1().min_w(0).h(28).px(6).rounded(5).border_1().border_color(t.accent).bg(t.background).text_size(12))
       .child(this.btn(t, "reply:cancel", "Cancel", () => { this.reply = null; this.answer.set_value(""); }));
   }
@@ -625,7 +626,7 @@ export default class TaskBoard extends View {
       .when(!g && !this.asked?.[key] && !!why, (e) => e.child(h_flex().w_full().gap(4).child(sans(11, c.col === "working" ? t.working : t.dim, c.col === "working" ? "Now" : "Last").flex_none()).child(sans(11, t.muted, why).flex_1().min_w(0).truncate())))
       .when(replying, (e) => e.child(this.replyBox(t)))
       .when(acts.length > 0, (e) => e.child(h_flex().w_full().flex_wrap().gap(4).children(acts)))
-      .when(!!box, (e) => e.child(div().id(`${key}:box`).w_full().on_click((_e, cx) => cx.stop_propagation()).child(Input.new(box).w_full().h(28).px(6).rounded(5).border_1().border_color(t.accent).bg(t.background).text_size(12))));
+      .when(!!box, (e) => e.child(div().id(`${key}:box`).w_full().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(box).w_full().h(28).px(6).rounded(5).border_1().border_color(t.accent).bg(t.background).text_size(12))));
   }
 
   render() {
