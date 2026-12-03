@@ -495,6 +495,11 @@ test("a PR GitHub shows merged counts as landed even before the ask records it",
   assert.deepEqual(landSteps(ask(), { "o/r#7": view({ state: "MERGED" }) }), []);
 });
 
+test("an ask whose PRs have all landed or been held is settled, so the board stops showing it", () => {
+  assert.equal(landView(ask(), { "o/r#7": view({ state: "MERGED" }) }).settled, true);
+  assert.equal(landView(ask(), { "o/r#7": view() }).settled, false);
+});
+
 test("the board asks the landing hook itself, with the exact command it will run", () => {
   const input = JSON.parse(hookInput("o/r", 7, H, "/Users/x"));
   assert.equal(input.tool_name, "Bash"); assert.equal(input.cwd, "/Users/x");

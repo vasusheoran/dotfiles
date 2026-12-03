@@ -337,7 +337,9 @@ export function landView(ask, views) {
     return { ref, repo: p.repo, pr: p.pr, url: `https://github.com/${p.repo}/pull/${p.pr}`, status, why }; });
   const left = prs.filter((p) => p.status !== "landed" && p.status !== "held");
   return { id: ask.id, epic: ask.epic ?? null, title: ask.title, why: ask.why_you ?? "", ts: ask.ts, state: ask.state, after: ask.after_landing ?? [], prs,
-    landable: left.length > 0 && left.every((p) => ["ready", "failed"].includes(p.status)) };
+    landable: left.length > 0 && left.every((p) => ["ready", "failed"].includes(p.status)),
+    // nothing left to land: the tick closes it within minutes, and the board stops showing it now
+    settled: left.length === 0 };
 }
 
 // a card's own landing gate (kinds pr and hooks): Approve tells the card, and its lead lands the PR
