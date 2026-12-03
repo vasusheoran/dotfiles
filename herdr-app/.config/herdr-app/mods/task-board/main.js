@@ -612,8 +612,9 @@ export default class TaskBoard extends View {
       .children((g && (kind !== "answer" || open) ? gateCommands(g.text) : []).map((cmd, i) => h_flex().id(`${key}:cmd${i}`).w_full().gap(4).items_center().p(4).rounded(5).bg(t.background)
         .child(mono(10, t.foreground, cmd).flex_1().min_w(0).truncate())
         .child(this.btn(t, `${key}:copy${i}`, "Copy", () => { exec("sh", ["-c", 'printf %s "$1" | pbcopy', "sh", cmd]); this.flash = "command copied"; }))
-        .child(this.btn(t, `${key}:run${i}`, "Run it", (cx) => q
-          ? this.act(["answer", tk.id, c.id, `Yes, run it yourself: ${cmd}`], `${c.id} will run it`, cx)
+        .child(this.btn(t, `${key}:run${i}`, "Run it", (cx) => ql
+          ? this.act(["send", tk.id, c.id, `Yes, run it yourself: ${cmd}`], `${c.id} will run it`, cx)
+          : q ? this.act(["answer", tk.id, c.id, `Yes, run it yourself: ${cmd}`], `${c.id} will run it`, cx)
           : this.act(["approve", tk.id, c.id, "--at", g.at, `Run it yourself: ${cmd}`], `${c.id} will run it`, cx)))))
       .when(links.length > 0, (e) => e.child(h_flex().w_full().flex_wrap().gap(4).children(links.map((l, i) =>
         this.btn(t, `${key}:link${i}`, `${/\.(mp4|mov|webm)$/i.test(l.url) ? "▶ " : "↗ "}${l.label.length > 26 ? `${l.label.slice(0, 25)}…` : l.label}`, () => exec("open", [l.url]))))))

@@ -19,7 +19,7 @@ export function actArgs(b) {
     return [a, b.task, b.card, "--at", b.at, ...(note ? [note] : [])];
   }
   // a question gate is answered one question at a time, by its number (kuchbhi#1469)
-  if (a === "answer" && b.q !== undefined) return note && Number.isInteger(b.q) && b.q >= 1 && b.q <= 4 ? [a, b.task, b.card, "--q", String(b.q), note] : null;
+  if (a === "answer" && b.q !== undefined) return note && Number.isInteger(b.q) && b.q >= 1 && b.q <= 4 && AT.test(b.at ?? "") ? [a, b.task, b.card, "--q", String(b.q), "--at", b.at, note] : null;
   if (a === "answer" || a === "send") return note ? [a, b.task, b.card, note] : null;
   return null;
 }

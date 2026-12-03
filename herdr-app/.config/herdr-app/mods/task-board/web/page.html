@@ -344,8 +344,8 @@ document.addEventListener("click", (e) => {
   if (d.do === "approve") return act({ action: "approve", task: t.id, card: c.id, at: c.gate.at, text }, c.gate.kind === "finish" ? "Approved: finish line agreed" : c.gate.kind === "answer" ? "Proceeding" : "Approved");
   // one question of a question gate: a tapped option, or what was typed for the first question that waits
   const nextQ = () => (c.gate?.questions ?? []).findIndex((x) => x.pick == null) + 1;
-  if (d.do === "pick") return act({ action: "answer", task: t.id, card: c.id, q: Number(d.q), text: d.label }, `Answered question ${d.q}`, "stay");
-  if (d.do === "answer" && c.gate?.questions) return text ? act({ action: "answer", task: t.id, card: c.id, q: nextQ(), text }, `Answered question ${nextQ()}`, "stay") : toast("Tap an option, or write something first", true);
+  if (d.do === "pick") return act({ action: "answer", task: t.id, card: c.id, q: Number(d.q), at: c.gate.at, text: d.label }, `Answered question ${d.q}`, "stay");
+  if (d.do === "answer" && c.gate?.questions) return text ? act({ action: "answer", task: t.id, card: c.id, q: nextQ(), at: c.gate.at, text }, `Answered question ${nextQ()}`, "stay") : toast("Tap an option, or write something first", true);
   if (d.do === "decline") return text ? act({ action: "decline", task: t.id, card: c.id, at: c.gate.at, text }, "Declined") : toast("Write why in the box, then Decline", true);
   if (!text) return toast("Write something first", true);
   act({ action: d.do === "answer" ? "answer" : "send", task: t.id, card: c.id, text }, d.do === "answer" ? "Answered" : "Sent", d.do === "answer" ? "board" : "stay");

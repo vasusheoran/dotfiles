@@ -471,9 +471,9 @@ export function questionsLeft(g) {
 }
 
 // the task command that answers a gate: one question by its index (typed text goes to the first that waits), or the
-// whole gate when it has no questions
+// whole gate when it has no questions. --at names the gate the owner saw, so a stale tap never answers a newer one
 export function answerArgs(task, card, g, text, i) {
   const ql = questionsLeft(g);
   if (!ql) return ["answer", task, card, text];
-  return ["answer", task, card, "--q", String((i ?? ql.next) + 1), text];
+  return ["answer", task, card, "--q", String((i ?? ql.next) + 1), "--at", g.at, text];
 }

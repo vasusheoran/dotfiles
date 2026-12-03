@@ -744,7 +744,7 @@ test("questionsLeft counts a gate's unanswered questions, and is null for a gate
 });
 
 test("answerArgs answers one question by number, else the whole gate", () => {
-  assert.deepEqual(answerArgs("t", "c1", QG, "SSH SELECT", 1), ["answer", "t", "c1", "--q", "2", "SSH SELECT"]);
-  assert.deepEqual(answerArgs("t", "c1", QG, "ask Vasu first"), ["answer", "t", "c1", "--q", "2", "ask Vasu first"], "typed text answers the first open question");
+  assert.deepEqual(answerArgs("t", "c1", QG, "SSH SELECT", 1), ["answer", "t", "c1", "--q", "2", "--at", "a#1", "SSH SELECT"], "--at: a stale tap never answers a newer gate");
+  assert.deepEqual(answerArgs("t", "c1", QG, "ask Vasu first"), ["answer", "t", "c1", "--q", "2", "--at", "a#1", "ask Vasu first"], "typed text answers the first open question");
   assert.deepEqual(answerArgs("t", "c1", { kind: "question", text: "q?" }, "yes"), ["answer", "t", "c1", "yes"]);
 });

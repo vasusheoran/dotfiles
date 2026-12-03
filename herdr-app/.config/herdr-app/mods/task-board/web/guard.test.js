@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { actArgs, safeFile, hashPass, checkPass, Sessions, originOk, peerOk, clientAddr, safeHref } from "./guard.js";
 
 test("actArgs answers one question of a gate by its number", () => {
-  assert.deepEqual(actArgs({ action: "answer", task: "t1", card: "c2", q: 2, text: "SSH SELECT" }), ["answer", "t1", "c2", "--q", "2", "SSH SELECT"]);
+  assert.deepEqual(actArgs({ action: "answer", task: "t1", card: "c2", q: 2, at: "x#1", text: "SSH SELECT" }), ["answer", "t1", "c2", "--q", "2", "--at", "x#1", "SSH SELECT"]);
+  assert.equal(actArgs({ action: "answer", task: "t1", card: "c2", q: 2, text: "SSH SELECT" }), null, "a question answer names the gate it was seen on");
   assert.equal(actArgs({ action: "answer", task: "t1", card: "c2", q: "2; rm -rf /", text: "x" }), null, "a question number is a small integer");
   assert.equal(actArgs({ action: "answer", task: "t1", card: "c2", q: 0, text: "x" }), null);
 });
