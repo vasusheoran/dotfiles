@@ -31,7 +31,7 @@ function send(res, code, data, type = "application/json") {
 
 export async function start({ host = "192.168.29.140", port = 8770, allow = ["192.168.29.155", "192.168.29.140", "127.0.0.1"], home = homedir(),
   passFile = join(homedir(), ".config", "task-board-web", "pass.hash"), roots = [join(homedir(), "workspace"), join(homedir(), "handoffs")],
-  path = [join(homedir(), ".local", "bin"), "/opt/homebrew/bin", join(homedir(), ".local", "share", "fnm", "aliases", "default", "bin"), "/usr/local/bin", "/usr/bin", "/bin"].join(":"), tickMs = 300_000, watchMs = 30_000 } = {}) {
+  path = [join(homedir(), ".local", "bin"), "/opt/homebrew/bin", join(homedir(), ".local", "share", "fnm", "aliases", "default", "bin"), "/usr/local/bin", "/usr/bin", "/bin"].join(":"), tickMs = 300_000, watchMs = 30_000, beatMs = 60_000 } = {}) {
   const env = { ...process.env, PATH: path, HOME: home }, sessions = new Sessions();
   const tasks = async () => { const r = await run("work", ["task", "ls"], env); try { return JSON.parse(r.stdout).filter((t) => t.state === "open"); } catch { return []; } };
   const terms = async () => {
@@ -143,7 +143,11 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
   };
   // one pass at a time: a pass asked for while one runs is that pass
   let running = null;
-  const watch = () => (running ??= pass().catch((e) => console.error(`watch: ${e?.message ?? e}`)).finally(() => { running = null; }));
+  // while a pass runs, its time is written again every minute too: a pass longer than 2 minutes is still a running server
+  const watch = () => (running ??= (async () => {
+    const beat = setInterval(() => stamp().catch(() => {}), beatMs);
+    try { await pass(); } finally { clearInterval(beat); }
+  })().catch((e) => console.error(`watch: ${e?.message ?? e}`)).finally(() => { running = null; }));
   const first = watch();
 
   async function state() {

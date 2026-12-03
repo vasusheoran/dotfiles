@@ -1136,3 +1136,11 @@ test("the desk adds its told entries to the clock file under the same lock", asy
   await new Promise((res) => execFile(cmd, args, res));
   assert.deepEqual(JSON.parse(readFileSync(f, "utf8")).toldAdds, { "t/c9": { why: "stalled" }, "t/c1": { why: "green", told: "y" } });
 });
+
+test("a desk card whose green wait has nobody known to land it stays green and reaches Stuck after 30 minutes", () => {
+  const pr = prCard().pr, prs = { [pr]: OPEN({ who: undefined }) }, w = { why: "green", pr, head: H, since: "2026-12-04T00:00:00Z", told: "2026-12-04T00:00:00Z", said: {} };
+  const [k, col, why, x] = one({ prs, waits: { "t/c1": w }, now: Date.parse("2026-12-04T00:10:00Z") });
+  assert.deepEqual([k, col, why], ["working", "lead", "green"]); assert.match(waitLine(x, Date.parse("2026-12-04T00:10:00Z")), /^Waiting on the lead to land/);
+  assert.deepEqual(one({ prs, waits: { "t/c1": w }, now: Date.parse("2026-12-04T01:00:00Z") }).slice(0, 3), ["needs", "stuck", "green"]);
+  assert.equal(one({ prs, waits: { "t/c1": { ...w, head: H2 } } })[2], "unknown", "a clock for another head does not count");
+});

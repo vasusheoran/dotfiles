@@ -25,6 +25,10 @@ export function waitOn(c, pr, held, asked) {
   return asked ? "asked" : { lead: "green", preview: "preview" }[p.who] ?? "unknown";
 }
 
+// green checks with nobody known to land them (the desk, while the server is down) leave a green wait on the same PR and head as it is
+const keepGreen = (w, p, e) => (w === "unknown" && typeof p === "object" && p?.checks === "green" && !p.who && e?.why === "green"
+  && (e.head ?? null) === (p.head ?? null) ? "green" : w);
+
 // an open landing ask (waiting, or approved and not landed) for this card's PR at this head
 const askedFor = (c, pr, asks) => !!pr?.head && asks.some((a) => ["waiting", "approved"].includes(a.state)
   && a.prs?.some((p) => `${p.repo}#${p.pr}` === prRef(c.pr) && p.head === pr.head));
@@ -41,7 +45,7 @@ export function column(c, { term, pr, wait, held, asked, now = Date.now() } = {}
   // a merged PR finishes the card only once its session stops working: a card can land one PR and start the next
   if ((typeof pr === "string" ? pr : pr?.state) === "MERGED" && !(alive && term.status === "working")) return "done";
   if (alive && term.status === "working") return "working";
-  const w = waitOn(c, pr, held, asked);
+  const w = keepGreen(waitOn(c, pr, held, asked), pr, wait);
   if (w === "owner") return "land";
   if (w === "asked") return "asked";
   // only the clock of this same wait on this same head counts: a card that moved on starts again
@@ -65,7 +69,7 @@ export function columns(task, { terms = {}, prs = {}, waits = {}, declined = {},
     const pr = c.pr ? prs[c.pr] : undefined, wait = waits[`${task.id}/${c.id}`], held = declined[`${task.id}/${c.id}`];
     const asked = c.pr && typeof pr === "object" ? askedFor(c, pr, asks) : false;
     const col = column(c, { term: c.terminal ? terms[c.terminal] ?? null : null, pr, wait, held, asked, now });
-    const why = waitOn(c, pr, held, asked);
+    const why = keepGreen(waitOn(c, pr, held, asked), pr, wait);
     const extra = WAITS.includes(col) ? { why, ...(wait ? { wait } : {}), ...(why === "declined" ? { held } : {}),
       ...(pr?.total !== undefined ? { checks: { done: pr.done, total: pr.total } } : {}) } : {};
     g[INTO[col] ?? col].push({ ...c, col, ...extra });
@@ -125,8 +129,7 @@ export function boardClock({ tasks, terms = {}, prs = {}, prev = {}, prevCols = 
     const same = e && e.pr === pr && e.head === head;
     cols[k] = c.col;
     if (c.col === "lead" || c.col === "ci") {
-      // green checks with nobody known to land them (the desk, while the server is down) leave a green wait as it is
-      const why = c.why === "unknown" && same && e.why === "green" && f?.checks === "green" && !f.who ? "green" : c.why;
+      const why = same ? keepGreen(c.why, f, e) : c.why;
       const said = same ? e.said ?? {} : {};
       clock[k] = same && e.why === why ? e : { why, pr, head, since: at, told: said[`${why}@${head}`] ?? null, said };
     } else if ((c.col === "working" || (c.col === "needs" && !c.gate)) && same && e.why !== "done") clock[k] = e;

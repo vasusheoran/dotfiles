@@ -487,3 +487,14 @@ test("a held lock is waited for, not taken, until it is 10 seconds old", async (
     assert.equal(existsSync(clockFile()), true);
   } finally { s1.close(); rmSync(`${clockFile()}.lock`, { recursive: true, force: true }); }
 });
+
+test("a long pass keeps writing the clock file's time on a timer, not only when it starts", async () => {
+  writeFileSync(join(dir, "slowls"), "");
+  const s1 = await start({ host: "127.0.0.1", port: 0, allow: ["127.0.0.1"], passFile: join(dir, "pass.hash"), roots: [ws], path: `${bin}:/usr/bin:/bin`, home: dir, tickMs: 600_000, watchMs: 600_000, beatMs: 200 });
+  try {
+    await new Promise((r) => setTimeout(r, 300)); const a1 = readClock().at;
+    await new Promise((r) => setTimeout(r, 450)); const a2 = readClock().at;
+    assert.ok(a2 > a1, `${a1} then ${a2}`);
+    await s1.watch();
+  } finally { s1.close(); rmSync(join(dir, "slowls"), { force: true }); }
+});
