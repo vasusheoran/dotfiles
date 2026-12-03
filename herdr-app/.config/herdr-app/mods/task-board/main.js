@@ -284,7 +284,13 @@ export default class TaskBoard extends View {
       }
       this.prev[t.id] = now;
       // a held line goes only while its card is still where the line says
-      for (const id of Object.keys(this.pending[t.id] ?? {})) if (now[id] !== this.pending[t.id][id]) delete this.pending[t.id][id];
+      // (and was never told, so its told-once mark goes too: it may wake the lead when it comes back)
+      for (const [id, col] of Object.entries(this.pending[t.id] ?? {})) {
+        if (now[id] === col) continue;
+        delete this.pending[t.id][id];
+        if (col === "done") this.toldDone?.delete(`${t.id}/${id}`);
+        if (col === "review") this.toldReview?.delete(`${t.id}/${id}/${t.cards.find((c) => c.id === id)?.pr}`);
+      }
       const p = this.pending[t.id], lead = terms[t.lead?.terminal];
       if (!p || !Object.keys(p).length || !leadCanTake(lead)) continue;
       const text = "Board: " + Object.entries(p).map(([id, col]) => wakeLine(id, t.cards.find((c) => c.id === id)?.title ?? id, col)).join("; ") + ".";
