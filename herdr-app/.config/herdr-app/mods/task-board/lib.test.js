@@ -1144,3 +1144,12 @@ test("a desk card whose green wait has nobody known to land it stays green and r
   assert.deepEqual(one({ prs, waits: { "t/c1": w }, now: Date.parse("2026-12-04T01:00:00Z") }).slice(0, 3), ["needs", "stuck", "green"]);
   assert.equal(one({ prs, waits: { "t/c1": { ...w, head: H2 } } })[2], "unknown", "a clock for another head does not count");
 });
+
+test("a landing ask with no epic sits with the task that holds its card, not above the lead", () => {
+  const asks = [{ id: "a1", epic: null, card: "zakshahq/kuchbhi#1459" }, { id: "a2", epic: null, card: "zakshahq/kuchbhi#7" }];
+  const tasks = [{ line: "Epic 18: Main green (zakshahq/kuchbhi#1132)", cards: [{ id: "c13", issue: "zakshahq/kuchbhi#1459" }] }];
+  assert.deepEqual(orphanLands(tasks, asks).map((a) => a.id), ["a2"]);
+  const g = columns({ ...tasks[0], cards: [{ id: "c13", issue: "zakshahq/kuchbhi#1459", state: "started" }] }, { terms: {}, prs: {} });
+  assert.deepEqual(landFor(tasks[0].line, asks, Object.values(g).flat()).map((a) => a.id), ["a1"]);
+  assert.deepEqual(landFor(tasks[0].line, asks).map((a) => a.id), []);
+});
