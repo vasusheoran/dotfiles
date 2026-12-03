@@ -501,7 +501,9 @@ export default class TaskBoard extends View {
     else if (a === "recheck" && tk && this.mcp?.[tk.cwd] && !this.mcp[tk.cwd].busy) { this.mcp[tk.cwd].at = 0; this.readMcp(cx); }
     else if (a === "land") {
       // a second press within 3 s lands: one stray key never lands PRs you have not looked at
-      const top = (this.land ?? []).find((x) => landView(x, this.landViews ?? {}).landable);
+      // only an ask on screen: the selected task's Needs you, then the strip of asks no task names
+      const seen = [...(tk ? landFor(tk.line, this.land ?? []) : []), ...orphanLands(this.tasks, this.land ?? [])];
+      const top = seen.find((x) => landView(x, this.landViews ?? {}).landable);
       if (!top) this.flash = "nothing ready to land";
       else if (this.landArm?.id === top.id && Date.now() - this.landArm.at < 3000) { this.landArm = null; this.landAsk(top, cx); }
       else { this.landArm = { id: top.id, at: Date.now() }; this.flash = `press L again to land: ${top.title}`; }
@@ -666,7 +668,7 @@ export default class TaskBoard extends View {
     this.selKey = this.selId && this.selId !== "@lead" ? `${tk.id}/${this.selId}` : null;
     if (this.selId) (this.lastSel ??= {})[tk.id] = this.selId;
     const ids = COLUMNS.map(([k]) => g[k].map((x) => x.id));
-    const lands = landFor(tk.line, this.land ?? []).map((a) => [a, landView(a, this.landViews ?? {})]);
+    const lands = (shut ? [] : landFor(tk.line, this.land ?? [])).map((a) => [a, landView(a, this.landViews ?? {})]);
     const cols = h_flex().id("cols").w_full().flex_1().min_h(0).gap(8).p(10).items_start()
       .on_click((_e, cx) => { this.select(clickSel(this.lastSel?.[tk.id], ids)); cx.notify(); }).children(COLUMNS.map(([k, label]) => {
       const extra = k === "needs" ? lands : [], n = g[k].length + extra.length;

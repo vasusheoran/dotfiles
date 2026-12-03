@@ -79,7 +79,7 @@ async function load() {
     if (S.landSeen === undefined) S.landSeen = last?.at ?? null;
     else if (last && last.at !== S.landSeen) { toast(last.msg, !last.ok); S.landSeen = last.at; }
     // card ids repeat across tasks, so a closed task never hands its open card to another task
-    if (!S.data.tasks.some((t) => t.id === S.task)) { S.task = (S.data.tasks.find((t) => t.needs.length) ?? S.data.tasks[0])?.id ?? null; if (S.card) { S.card = null; S.view = "board"; } }
+    if (!S.data.tasks.some((t) => t.id === S.task)) { S.task = (S.data.tasks.find((t) => t.needs.length || (t.lands ?? []).length) ?? S.data.tasks[0])?.id ?? null; if (S.card) { S.card = null; S.view = "board"; } }
   } catch { /* no connection: keep the last data; the stamp turns amber */ }
   render();
 }

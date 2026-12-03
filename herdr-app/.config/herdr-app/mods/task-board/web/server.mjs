@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { pipeline } from "node:stream";
 import { actArgs, safeFile, hashPass, checkPass, Sessions, originOk, peerOk, clientAddr, safeHref } from "./guard.js";
 import { columns, gateLinks, gateCommands, headline, lastAnswer, leadState, lastActivity, whyText, fullText, logPath,
-  nextLeads, stuckEpics, epicSubs, EPICS_QUERY, landView, landGates, land, leadOverview, bodyParts, askKind, landFor, answerParts } from "../lib.js";
+  nextLeads, stuckEpics, epicSubs, EPICS_QUERY, landView, land, leadOverview, bodyParts, askKind, landFor, answerParts } from "../lib.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const TYPES = { ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -67,7 +67,7 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
 
   async function state() {
     const [ts, tm] = await Promise.all([tasks(), terms()]), asks = await landList();
-    return { at: Date.now(), land: { running: landing, last: landLast, asks, gates: landGates(ts).map((g) => ({ task: g.task, line: g.line, card: g.card, title: g.title, headline: g.headline })) },
+    return { at: Date.now(), land: { running: landing, last: landLast, asks },
       tasks: await Promise.all(ts.map(async (t) => {
       const g = columns(t, { terms: tm, prs: {} });
       const gateOf = (x) => (x ? { kind: x.kind, text: x.text, at: x.at, headline: headline(x.text), links: gateLinks(x.text).map((l) => ({ label: l.label, href: safeHref(l.url) })).filter((l) => l.href), commands: gateCommands(x.text),
