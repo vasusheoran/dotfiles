@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, openOverlay, nextCommand, notify, theme, home } from "herdr";
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, landGates, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired } from "./lib.js";
+import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, landGates, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000, MCP_MS = 120_000, LAND_MS = 30_000;
@@ -489,9 +489,10 @@ export default class TaskBoard extends View {
       .child(folded ? sans(11, t.muted, why).flex_1().min_w(0).truncate() : div().flex_1())
       .when(!!tk.lead?.session, (e) => e.child(this.btn(t, "lead:status", "Status", (cx) => { this.leadFolded = false; (this.asked ??= {})[`${tk.id}/lead`] = Date.now(); this.act(["send", tk.id, "lead", STATUS_ASK], "asked the lead for status", cx); })))
       .when(!!tk.lead?.terminal, (e) => e.child(this.btn(t, "lead:peek", "Peek", () => run("terminal.peek", { terminal: tk.lead.terminal }))));
-    return v_flex().w_full().gap(6).p(6).rounded(6).border_1().border_color(t.working).when(this.selId === "@lead", (e) => e.bg(t.selected)).child(top)
+    return v_flex().id("lead").w_full().gap(6).p(6).rounded(6).border_1().border_color(t.working).when(this.selId === "@lead", (e) => e.bg(t.selected)).child(top)
+      .on_click((_e, cx) => { cx.stop_propagation(); this.select("@lead"); cx.notify(); })
       .when(!folded && !!full, (e) => e.child(sans(12, t.foreground, full).w_full().max_h(126).overflow_hidden()))
-      .when(!folded, (e) => e.child(Input.new(this.leadInput).w_full().h(28).px(6).rounded(5).border_1().border_color(t.border).bg(t.background).text_size(12)));
+      .when(!folded, (e) => e.child(div().id("lead:box").w_full().on_click((_e, cx) => cx.stop_propagation()).child(Input.new(this.leadInput).w_full().h(28).px(6).rounded(5).border_1().border_color(t.border).bg(t.background).text_size(12))));
   }
 
   // the board's keyboard: bare keys act only while the board itself has the keyboard; Esc leaves a text box
@@ -522,6 +523,9 @@ export default class TaskBoard extends View {
     cx.notify();
   }
 
+  // a click selects like the keyboard does, and gives the board the keyboard so j/k and the action keys work at once
+  select(id) { this.selId = id; this.h.focus(); }
+
   cardKey(a, tk, cx) {
     const g = this.groups(tk), counts = COLUMNS.map(([k]) => g[k].length);
     // the selection is a card id ("@lead" for the strip), so a card that moves between polls stays selected
@@ -545,7 +549,7 @@ export default class TaskBoard extends View {
 
   // the reply input, with a way out
   replyBox(t) {
-    return h_flex().w_full().gap(4).items_center()
+    return h_flex().id("reply").w_full().gap(4).items_center().on_click((_e, cx) => cx.stop_propagation())
       .child(Input.new(this.answer).flex_1().min_w(0).h(28).px(6).rounded(5).border_1().border_color(t.accent).bg(t.background).text_size(12))
       .child(this.btn(t, "reply:cancel", "Cancel", () => { this.reply = null; this.answer.set_value(""); }));
   }
@@ -592,7 +596,8 @@ export default class TaskBoard extends View {
     if (c.session && !g) acts.push(this.btn(t, `${key}:tell`, "Tell", () => { this.reply = { task: tk.id, card: c.id, question: false }; this.answer.focus(); }));
     const box = g ? this.inputs?.[key] : null;
     const picked = this.selKey === key;
-    return v_flex().id(key).w_full().flex_none().p(8).gap(4).rounded(7).border_1().border_color(picked ? t.foreground : c.col === "needs" ? t.accent : t.border).bg(picked ? t.selected : t.raised)
+    return v_flex().id(key).w_full().flex_none().p(8).gap(4).rounded(7).cursor_pointer()
+      .on_click((_e, cx) => { cx.stop_propagation(); this.select(c.id); cx.notify(); }).border_1().border_color(picked ? t.foreground : c.col === "needs" ? t.accent : t.border).bg(picked ? t.selected : t.raised)
       .when(!!kind, (e) => e.child(h_flex().child(this.kindBadge(t, kind))))
       .child(sans(12, t.foreground, c.title).font_semibold().w_full().max_h(34).overflow_hidden())
       .when(kind === "command", (e) => e.child(sans(12, t.foreground, "Waiting at a prompt in its terminal, often a command to approve. Peek to answer it.").w_full()))
@@ -620,7 +625,7 @@ export default class TaskBoard extends View {
       .when(!g && !this.asked?.[key] && !!why, (e) => e.child(h_flex().w_full().gap(4).child(sans(11, c.col === "working" ? t.working : t.dim, c.col === "working" ? "Now" : "Last").flex_none()).child(sans(11, t.muted, why).flex_1().min_w(0).truncate())))
       .when(replying, (e) => e.child(this.replyBox(t)))
       .when(acts.length > 0, (e) => e.child(h_flex().w_full().flex_wrap().gap(4).children(acts)))
-      .when(!!box, (e) => e.child(Input.new(box).w_full().h(28).px(6).rounded(5).border_1().border_color(t.accent).bg(t.background).text_size(12)));
+      .when(!!box, (e) => e.child(div().id(`${key}:box`).w_full().on_click((_e, cx) => cx.stop_propagation()).child(Input.new(box).w_full().h(28).px(6).rounded(5).border_1().border_color(t.accent).bg(t.background).text_size(12))));
   }
 
   render() {
@@ -671,8 +676,11 @@ export default class TaskBoard extends View {
         }))))
       .child(shut ? this.closedStrip(t, tk) : this.leadStrip(t, tk, lead, leadWhy));
     this.selKey = this.selId && this.selId !== "@lead" ? `${tk.id}/${this.selId}` : null;
+    if (this.selId) (this.lastSel ??= {})[tk.id] = this.selId;
+    const ids = COLUMNS.map(([k]) => g[k].map((x) => x.id));
     const lands = landFor(tk.line, this.land ?? []).map((a) => [a, landView(a, this.landViews ?? {})]);
-    const cols = h_flex().w_full().flex_1().min_h(0).gap(8).p(10).items_start().children(COLUMNS.map(([k, label]) => {
+    const cols = h_flex().id("cols").w_full().flex_1().min_h(0).gap(8).p(10).items_start()
+      .on_click((_e, cx) => { this.select(clickSel(this.lastSel?.[tk.id], ids)); cx.notify(); }).children(COLUMNS.map(([k, label]) => {
       const extra = k === "needs" ? lands : [], n = g[k].length + extra.length;
       return v_flex().id(`col:${k}`).flex_1().min_w(150).h_full().gap(6)
         .child(sans(11, k === "needs" && n ? t.accent : t.dim, `${label} ${n || ""}`).font_semibold())
