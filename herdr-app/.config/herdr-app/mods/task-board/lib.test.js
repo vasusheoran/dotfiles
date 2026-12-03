@@ -698,7 +698,8 @@ test("an ask's answer is its own kind of Needs-you card, titled by what the owne
 test("an answer splits into the answer, one recommendation and the details", () => {
   assert.deepEqual(answerParts("Total queries over 30 days.\nRecommend: attach to Epic 21's lead (#1388).\nDetails:\nSELECT 1\nfile.tsx:88"),
     { answer: "Total queries over 30 days.", recommend: "attach to Epic 21's lead (#1388).", details: "SELECT 1\nfile.tsx:88" });
-  assert.deepEqual(answerParts("Total queries. Recommend: close this. Details: SELECT 1"), { answer: "Total queries.", recommend: "close this.", details: "SELECT 1" });
+  assert.deepEqual(answerParts("Open the panel and click Details: it lists them.\n**Recommend:** close this.\n**Details:**\nSELECT 1"),
+    { answer: "Open the panel and click Details: it lists them.", recommend: "close this.", details: "SELECT 1" }, "only a line that starts with the word splits");
   assert.deepEqual(answerParts("Just an answer."), { answer: "Just an answer.", recommend: null, details: "" });
 });
 
@@ -709,4 +710,5 @@ test("an ask whose answer waits a day with no follow-up is due to close; a lead 
   assert.equal(askExpired(ask({ kind: "answer", at }), Date.parse("2026-12-04T09:59:00Z")), false);
   assert.equal(askExpired(ask(null), t), false);
   assert.equal(askExpired({ lead: { gate: { kind: "answer", at } } }, t), false);
+  assert.equal(askExpired(ask({ kind: "answer", at }), t, { state: "live", status: "working" }), false, "a session still working on a follow-up is left alone");
 });

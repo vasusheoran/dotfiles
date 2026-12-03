@@ -271,8 +271,8 @@ function newTask(t) {
   if (!t) return `<main><div class="empty">Start the first task on the Mac; the phone starts new ones in the same folder.</div></main>`;
   return `<main><div class="sec">Ask or start something</div>
     <textarea id="box" placeholder="A question or a piece of work, in one line">${esc(S.draft)}</textarea>
-    <div class="acts"><button class="btn pri" data-new>Send</button></div>
-    <div class="meta">It answers first, then recommends what to do.</div>
+    <div class="acts"><button class="btn pri" data-new>${S.groom ? "Start lead" : "Send"}</button></div>
+    <div class="meta">${S.groom ? "Starts a lead that grooms the board." : "It answers first, then recommends what to do."}</div>
     <div class="meta">Starts in ${esc(t.cwd)}</div></main>`;
 }
 
@@ -320,16 +320,17 @@ document.addEventListener("click", (e) => {
     S.landArm = { id: a.id, at: Date.now() }; render(); return setTimeout(render, 3100);
   }
   if ("backCard" in d) { S.view = "card"; return render(); }
-  if (d.nav) { S.view = d.nav; S.card = null; if (d.nav === "next" && S.next?.state !== "ready") loadNext(); return render(); }
+  if (d.nav) { S.view = d.nav; S.card = null; S.groom = false; if (d.nav === "next" && S.next?.state !== "ready") loadNext(); return render(); }
   if ("nextReload" in d) return loadNext();
   if ("stuck" in d) { S.nextOpen = !S.nextOpen; return render(); }
   if (d.pick) return loadOverview(S.next.items[Number(d.pick)]);
   if ("backNext" in d) { S.ov = null; S.view = "next"; return render(); }
   if ("ovReload" in d) return loadOverview(S.ov);
   if ("ovStart" in d) return act({ action: "new", text: S.ov.o.line, cwd: t.cwd }, "Task started");
-  if ("groom" in d) { S.draft = "groom the board"; S.view = "new"; return render(); }
+  // Groom starts a lead, as on the desk; the box otherwise starts an ask
+  if ("groom" in d) { S.draft = "groom the board"; S.view = "new"; S.groom = true; return render(); }
   if (d.copy) return copy(d.copy);
-  if ("new" in d) return text ? act({ action: "new", text, cwd: t.cwd, ask: true }, "Asked") : toast("Write one line first", true);
+  if ("new" in d) return text ? act({ action: "new", text, cwd: t.cwd, ask: !S.groom }, S.groom ? "Task started" : "Asked") : toast("Write one line first", true);
   if (d.lead) {
     if (d.lead === "status") return act({ action: "send", task: t.id, card: "lead", text: STATUS_ASK }, "Asked the lead for status", "stay");
     return text ? act({ action: "send", task: t.id, card: "lead", text }, "Sent to the lead", "stay") : toast("Write something first", true);

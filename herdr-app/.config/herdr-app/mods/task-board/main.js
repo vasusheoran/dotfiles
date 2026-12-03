@@ -69,8 +69,11 @@ export default class TaskBoard extends View {
       if (this.parked && !parkedLive(this.parked, this.tasks, this.board?.items)) this.setParked(null); }
     catch { this.err = "work task ls: not JSON"; }
     if (!this.tasks.some((t) => t.id === this.sel) && !(this.closed ?? []).some((t) => t.id === this.sel)) this.pickTask(this.tasks[0]?.id ?? null);
-    for (const x of this.tasks.filter((x) => askExpired(x, Date.now()) && !this.expiring?.has(x.id))) {
-      (this.expiring ??= new Set()).add(x.id); task(["close", x.id]).finally(() => this.expiring.delete(x.id));
+    // a close that failed is tried again after 10 minutes, and its error shows
+    const terms = this.terms(), tried = (this.expiring ??= {});
+    for (const x of this.tasks.filter((x) => askExpired(x, Date.now(), terms[x.lead?.terminal]) && Date.now() - (tried[x.id] ?? 0) > 600_000)) {
+      tried[x.id] = Date.now();
+      task(["close", x.id]).then((r) => { if (r?.code !== 0) this.err = `could not close the ask ${x.id}: ${String(r?.stderr ?? "").trim()}`; });
     }
     this.keepLeads();
     this.tellWaiting();
@@ -579,7 +582,7 @@ export default class TaskBoard extends View {
     const replying = c.id !== "lead" && this.reply?.task === tk.id && this.reply?.card === c.id, open = !!this.expanded?.[key], links = gateLinks(g?.text), long = !!g && headline(g.text) !== g.text.trim();
     const acts = [];
     if (tk.state !== "open") return this.closedCard(t, tk, c, tag);
-    const kind = askKind(c), ans = kind === "answer" ? answerParts(g.text) : null, more = ans ? !!ans.details : long;
+    const kind = askKind(c), ans = kind === "answer" ? answerParts(g.text) : null, more = ans ? !!ans.details || gateCommands(g.text).length > 0 : long;
     if (c.terminal) acts.push(this.btn(t, `${key}:peek`, "Peek", () => run("terminal.peek", { terminal: c.terminal }), kind === "command"));
     if (c.col === "queued") acts.push(this.btn(t, `${key}:start`, "Start now", (cx) => this.act(["card", "start", tk.id, c.id], `started ${c.id}`, cx)));
     if (kind === "answer") acts.push(this.btn(t, `${key}:ok`, "Proceed", (cx) => this.decide(key, "approve", tk, c, g, cx), true));

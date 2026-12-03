@@ -352,14 +352,18 @@ export function askKind(c) {
 export const KIND_LABEL = { answer: "💬 Answer", land: "⇡ Land", command: "⌘ Command", question: "? Question", approve: "✓ Approve" };
 
 // an ask's answer gate (kuchbhi#1452): the answer, then a "Recommend:" route, then "Details:" evidence
+// Only a line that starts with the word splits, so "click Details: …" in the answer stays whole; **Recommend:** counts too.
+const part = (word) => new RegExp(`(^|\\n)[ \\t*_]*${word}:[*_]*[ \\t]*`);
 export function answerParts(text) {
-  const s = String(text ?? "").trim(), d = s.search(/(^|\s)Details:/), body = d < 0 ? s : s.slice(0, d), r = body.search(/(^|\s)Recommend:/);
-  return { answer: (r < 0 ? body : body.slice(0, r)).trim(), recommend: r < 0 ? null : body.slice(r).replace(/^\s*Recommend:\s*/, "").trim(),
-    details: d < 0 ? "" : s.slice(d).replace(/^\s*Details:\s*/, "").trim() };
+  const s = String(text ?? "").trim(), dm = s.match(part("Details")), body = dm ? s.slice(0, dm.index) : s, rm = body.match(part("Recommend"));
+  return { answer: (rm ? body.slice(0, rm.index) : body).trim(), recommend: rm ? body.slice(rm.index + rm[0].length).trim() : null,
+    details: dm ? s.slice(dm.index + dm[0].length).trim() : "" };
 }
 
-// an ask whose answer has waited a day with no follow-up: the board closes it, and its answer stays in the archive
-export const askExpired = (t, now) => t?.kind === "ask" && t.lead?.gate?.kind === "answer" && now - Date.parse(String(t.lead.gate.at).split("#")[0]) > 86_400_000;
+// an ask whose answer has waited a day with no follow-up: the board closes it, and its answer stays in the archive.
+// A session still working (on a follow-up typed late) is left alone.
+export const askExpired = (t, now, term) => t?.kind === "ask" && t.lead?.gate?.kind === "answer" && term?.status !== "working"
+  && now - Date.parse(String(t.lead.gate.at).split("#")[0]) > 86_400_000;
 
 // the landing asks that show in a task's Needs you: those whose epic the task's line names
 export const landFor = (line, asks) => asks.filter((a) => hasKey(String(line ?? ""), a.epic));
