@@ -17,7 +17,9 @@ const TASKS = [{ id: "device-apps", line: "Device apps (o/r#11)", cwd: ws, state
     decisions: [{ kind: "question", text: "Q?", answer: "test flight has 1.6.1", at: "2026-11-30T15:56:03Z" }] },
     { id: "c4", title: "Fuzz step", issue: "o/r#1431", state: "started", terminal: null, session: null,
       gate: { kind: "pr", text: "Land PR #1431 on main? See https://github.com/o/r/pull/1431", at: "x#4" }, decisions: [] },
-    { id: "c5", title: "Stuck at a prompt", issue: "o/r#1440", state: "started", terminal: "t5", session: null, decisions: [] }] }];
+    { id: "c5", title: "Stuck at a prompt", issue: "o/r#1440", state: "started", terminal: "t5", session: null, decisions: [] }] },
+  { id: "why-totp", line: "why is TOTP failing?", kind: "ask", cwd: ws, state: "open", finish: "",
+    lead: { terminal: null, session: null, gate: { kind: "answer", text: "Two seeds.\nRecommend: close this.\nDetails:\nVault paths differ", at: "z#1" }, decisions: [] }, cards: [] }];
 const H = "a".repeat(40);
 const ASKS = [{ id: "a-9", epic: "o/r#11", title: "Land the hook fix", why_you: "It changes a hook.", ts: "2026-12-01T08:00:00Z", state: "waiting", after_landing: ["roll stage"],
   prs: [{ id: "a-9", repo: "o/r", pr: 7, head: H, key: null, progress: null, reason: null }] }];
@@ -242,4 +244,12 @@ test("each Needs-you card carries its kind, and a task lists the landing asks fo
   assert.deepEqual(t.needs.map((c) => [c.id, c.kind]).sort(), [["c2", "approve"], ["c4", "land"], ["c5", "command"], ["lead", "approve"]]);
   assert.deepEqual(t.lands, ["a-9"]);
   assert.equal(s.land.asks[0].epic, "o/r#11");
+});
+
+// Ask (kuchbhi#1452)
+test("an ask shows as a task of kind ask whose answer card carries the answer, the recommendation and the details", async () => {
+  const s = await (await fetch(base + "/api/state", { headers: { cookie: await login() } })).json(), t = s.tasks.find((x) => x.id === "why-totp");
+  assert.equal(t.kind, "ask"); assert.equal(s.tasks[0].kind, "lead");
+  const [c] = t.needs;
+  assert.deepEqual([c.title, c.kind, c.gate.parts], ["why is TOTP failing?", "answer", { answer: "Two seeds.", recommend: "close this.", details: "Vault paths differ" }]);
 });

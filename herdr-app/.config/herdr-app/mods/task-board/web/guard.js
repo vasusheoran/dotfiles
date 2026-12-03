@@ -11,7 +11,8 @@ const text = (t) => { const s = typeof t === "string" ? t.trim().slice(0, 4000) 
 // the `work task` arguments for one phone action, or null for anything the phone may not do
 export function actArgs(b) {
   const a = b?.action, note = text(b?.text);
-  if (a === "new") return note && typeof b.cwd === "string" && isAbsolute(b.cwd) && !b.cwd.split("/").includes("..") ? ["new", "--cwd", b.cwd, note] : null;
+  // ask: the new-task box starts an ask (kuchbhi#1452); Start lead and Groom start a lead
+  if (a === "new") return note && typeof b.cwd === "string" && isAbsolute(b.cwd) && !b.cwd.split("/").includes("..") ? ["new", ...(b.ask === true ? ["--ask"] : []), "--cwd", b.cwd, note] : null;
   if (!TASK.test(b?.task ?? "") || !CARD.test(b?.card ?? "")) return null;
   if (a === "approve" || a === "decline") {
     if (!AT.test(b.at ?? "") || (a === "decline" && !note)) return null;

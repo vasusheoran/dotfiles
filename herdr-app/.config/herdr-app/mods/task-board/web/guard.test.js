@@ -14,6 +14,7 @@ test("actArgs builds the task command for each phone action, and nothing else", 
   assert.deepEqual(actArgs({ action: "answer", task: "t1", card: "c2", text: "yes" }), ["answer", "t1", "c2", "yes"]);
   assert.deepEqual(actArgs({ action: "send", task: "t1", card: "lead", text: "status?" }), ["send", "t1", "lead", "status?"]);
   assert.deepEqual(actArgs({ action: "new", text: "groom the board", cwd: "/Users/x/workspace/kuchbhi" }), ["new", "--cwd", "/Users/x/workspace/kuchbhi", "groom the board"]);
+  assert.deepEqual(actArgs({ action: "new", text: "why is TOTP failing?", cwd: "/Users/x/k", ask: true }), ["new", "--ask", "--cwd", "/Users/x/k", "why is TOTP failing?"]);
 });
 
 test("actArgs refuses what the phone must not do: unknown actions, a decline with no reason, a gate without its stamp, odd ids", () => {
