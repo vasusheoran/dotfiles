@@ -278,9 +278,13 @@ export default class TaskBoard extends View {
       for (const w of wakes(this.prev[t.id] ?? null, now)) {
         const k = `${t.id}/${w.id}`;
         if (w.col === "done") { if ((this.toldDone ??= new Set()).has(k)) continue; this.toldDone.add(k); }
+        // a PR waiting in review is told once: the card's session ending another turn on it wakes nobody again
+        if (w.col === "review") { const r = `${k}/${t.cards.find((c) => c.id === w.id)?.pr}`; if ((this.toldReview ??= new Set()).has(r)) continue; this.toldReview.add(r); }
         (this.pending[t.id] ??= {})[w.id] = w.col;
       }
       this.prev[t.id] = now;
+      // a held line goes only while its card is still where the line says
+      for (const id of Object.keys(this.pending[t.id] ?? {})) if (now[id] !== this.pending[t.id][id]) delete this.pending[t.id][id];
       const p = this.pending[t.id], lead = terms[t.lead?.terminal];
       if (!p || !Object.keys(p).length || !leadCanTake(lead)) continue;
       const text = "Board: " + Object.entries(p).map(([id, col]) => wakeLine(id, t.cards.find((c) => c.id === id)?.title ?? id, col)).join("; ") + ".";
