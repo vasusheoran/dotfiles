@@ -487,7 +487,7 @@ export function landView(ask, views) {
   const prs = ask.prs.map((p) => { const ref = `${p.repo}#${p.pr}`, [status, why] = prStatus(p, views[ref]);
     return { ref, repo: p.repo, pr: p.pr, url: `https://github.com/${p.repo}/pull/${p.pr}`, status, why }; });
   const left = prs.filter((p) => p.status !== "landed" && p.status !== "held");
-  return { id: ask.id, epic: ask.epic ?? null, title: ask.title, why: ask.why_you ?? "", ts: ask.ts, state: ask.state, after: ask.after_landing ?? [], prs,
+  return { id: ask.id, epic: ask.epic ?? null, card: ask.card ?? null, title: ask.title, why: ask.why_you ?? "", ts: ask.ts, state: ask.state, after: ask.after_landing ?? [], prs,
     landable: left.length > 0 && left.every((p) => ["ready", "failed"].includes(p.status)),
     // nothing left to land: the tick closes it within minutes, and the board stops showing it now
     settled: left.length === 0 };
@@ -526,7 +526,7 @@ export const prRef = (url) => { const m = String(url ?? "").match(/^https:\/\/gi
 export const taskEpic = (line) => String(line ?? "").match(/\b[\w.-]+\/[\w.-]+#\d+\b/)?.[0] ?? null;
 
 // an ask belongs to the task whose line names its epic, or (an ask raised with no epic) the task that holds its card
-const askOf = (line, cards, a) => hasKey(String(line ?? ""), a.epic) || (!!a.card && (cards ?? []).some((c) => c.issue === a.card));
+const askOf = (line, cards, a) => (a.epic ? hasKey(String(line ?? ""), a.epic) : !!a.card && (cards ?? []).some((c) => c.issue === a.card));
 
 // the landing asks that show in a task's Needs you: those askOf gives the task, less those whose every PR
 // a Land card of the task already shows
