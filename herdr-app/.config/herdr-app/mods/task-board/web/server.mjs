@@ -4,14 +4,15 @@
 // Run: node server.mjs (serve) · node server.mjs set-pass (store a passphrase hash, read from stdin)
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
-import { readFileSync, writeFileSync, mkdirSync, createReadStream, statSync, realpathSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, createReadStream, statSync, realpathSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname, extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { pipeline } from "node:stream";
-import { actArgs, safeFile, hashPass, checkPass, Sessions, originOk, peerOk, clientAddr, safeHref } from "./guard.js";
+import { actArgs, cardOf, safeFile, hashPass, checkPass, Sessions, originOk, peerOk, clientAddr, safeHref } from "./guard.js";
 import { columns, gateLinks, gateCommands, headline, lastAnswer, leadState, lastActivity, whyText, fullText, logPath,
-  nextLeads, stuckEpics, epicSubs, EPICS_QUERY, landView, land, leadOverview, bodyParts, askKind, landFor, answerParts } from "../lib.js";
+  nextLeads, stuckEpics, epicSubs, EPICS_QUERY, landView, land, leadOverview, bodyParts, askKind, landFor, answerParts,
+  checksState, landWho, hookInput, hookVerdict, prRef, boardClock, waitLine, landCard } from "../lib.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const TYPES = { ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -30,7 +31,7 @@ function send(res, code, data, type = "application/json") {
 
 export async function start({ host = "192.168.29.140", port = 8770, allow = ["192.168.29.155", "192.168.29.140", "127.0.0.1"], home = homedir(),
   passFile = join(homedir(), ".config", "task-board-web", "pass.hash"), roots = [join(homedir(), "workspace"), join(homedir(), "handoffs")],
-  path = [join(homedir(), ".local", "bin"), "/opt/homebrew/bin", join(homedir(), ".local", "share", "fnm", "aliases", "default", "bin"), "/usr/local/bin", "/usr/bin", "/bin"].join(":"), tickMs = 300_000 } = {}) {
+  path = [join(homedir(), ".local", "bin"), "/opt/homebrew/bin", join(homedir(), ".local", "share", "fnm", "aliases", "default", "bin"), "/usr/local/bin", "/usr/bin", "/bin"].join(":"), tickMs = 300_000, watchMs = 30_000 } = {}) {
   const env = { ...process.env, PATH: path, HOME: home }, sessions = new Sessions();
   const tasks = async () => { const r = await run("work", ["task", "ls"], env); try { return JSON.parse(r.stdout).filter((t) => t.state === "open"); } catch { return []; } };
   const terms = async () => {
@@ -65,24 +66,67 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
     return asks.map((a) => landView(a, views)).filter((v) => !v.settled);
   };
 
+  // The one clock (kuchbhi#1474): this server always runs, so it reads each card's PR (at most every 60s), asks the landing hook
+  // who may land a green one (once per head, again after 10 minutes), keeps since/told per card that waits on its lead in a file
+  // next to the task files, and sends the lead's wakes. The desk board reads the file; it sends no wakes of its own.
+  const WAIT_FILE = join(home, "handoffs", "tasks", ".waiting.json"), PR_MS = 60_000, WHO_MS = 600_000;
+  let clock = {}, facts = {}, prevCols = null;
+  try { clock = JSON.parse(readFileSync(WAIT_FILE, "utf8")).clock ?? {}; } catch {}
+  const prRead = {}, whoOf = {};
+  const prFacts = async (url) => {
+    if (prRead[url] && Date.now() - prRead[url].at < PR_MS) return prRead[url].f;
+    const r = await run("gh", ["pr", "view", url, "--json", "state,headRefOid,statusCheckRollup"], env);
+    let v = null; try { if (r.code === 0) v = JSON.parse(r.stdout); } catch {}
+    if (!v?.state) return prRead[url]?.f; // GitHub unreadable: keep the last read
+    const f = { state: v.state, head: v.headRefOid, ...checksState(v.statusCheckRollup) }, ref = prRef(url), key = `${ref}@${f.head}`;
+    if (ref && f.state === "OPEN" && f.checks === "green") {
+      if (!whoOf[key] || Date.now() - whoOf[key].at > WHO_MS) {
+        const [repo, n] = ref.split("#"), h = await run("sh", ["-c", 'printf %s "$1" | bash "$2"', "sh", hookInput(repo, n, f.head, home), hook], env);
+        const verdict = hookVerdict(h.stdout), who = landWho(verdict);
+        if (who) whoOf[key] = { who, why: verdict.why, at: Date.now() };
+      }
+      const w = whoOf[key], m = w?.why.match(/PR #\d+ (touches [^;.]+)/);
+      if (w) Object.assign(f, { who: w.who }, w.who === "owner" && m ? { ownerWhy: `it ${m[1]}` } : {});
+    }
+    prRead[url] = { at: Date.now(), f }; return f;
+  };
+  const pass = async () => {
+    const [ts, tm] = await Promise.all([tasks(), terms()]), got = {};
+    const urls = [...new Set(ts.flatMap((t) => t.cards.filter((c) => /^https:\/\/github\.com\//.test(c.pr ?? "") && c.state !== "done" && c.state !== "parked").map((c) => c.pr)))];
+    await Promise.all(urls.map(async (u) => { const f = await prFacts(u); if (f) got[u] = f; }));
+    const at = new Date().toISOString(), r = boardClock({ tasks: ts, terms: tm, prs: got, prev: clock, prevCols, at });
+    for (const w of r.wake) {
+      const x = await run("work", ["task", "send", w.task, "lead", w.text], env);
+      if (x.code === 0) for (const k of w.keys) r.clock[k] = { ...r.clock[k], told: at };
+      else console.error(`wake ${w.task} (exit ${x.code}): ${x.stderr.trim()}`); // untold: the next pass tries again
+    }
+    facts = got; clock = r.clock; prevCols = r.cols;
+    mkdirSync(dirname(WAIT_FILE), { recursive: true });
+    writeFileSync(`${WAIT_FILE}.tmp`, JSON.stringify({ at, prs: facts, clock })); renameSync(`${WAIT_FILE}.tmp`, WAIT_FILE);
+  };
+  let chain = Promise.resolve();
+  const watch = () => (chain = chain.then(pass).catch((e) => console.error(`watch: ${e?.message ?? e}`)));
+  const first = watch();
+
   async function state() {
-    const [ts, tm] = await Promise.all([tasks(), terms()]), asks = await landList();
-    return { at: Date.now(), land: { running: landing, last: landLast, asks },
+    await first;
+    const [ts, tm] = await Promise.all([tasks(), terms()]), asks = await landList(), now = Date.now();
+    return { at: now, land: { running: landing, last: landLast, asks },
       tasks: await Promise.all(ts.map(async (t) => {
-      const g = columns(t, { terms: tm, prs: {} });
+      const g = columns(t, { terms: tm, prs: facts, waits: clock, now });
       const gateOf = (x) => (x ? { kind: x.kind, text: x.text, at: x.at, headline: headline(x.text), links: gateLinks(x.text).map((l) => ({ label: l.label, href: safeHref(l.url) })).filter((l) => l.href), commands: gateCommands(x.text),
         ...(x.kind === "answer" ? { parts: answerParts(x.text) } : {}), ...(Array.isArray(x.questions) ? { questions: x.questions } : {}) } : null);
       const card = async (c) => {
         const words = c.id === "lead" ? null : await said(t.cwd, c.session);
         return { id: c.id, title: c.title, issue: c.issue ?? null, col: c.col, terminal: c.terminal ?? null, name: tm[c.terminal]?.name ?? null,
           now: words ? whyText(words, "") : "", lastAnswer: lastAnswer(c), note: c.note ?? null, pr: /^https:\/\//i.test(c.pr ?? "") ? c.pr : null,
-          gate: gateOf(c.gate), kind: askKind(c) };
+          gate: gateOf(c.gate), kind: askKind(c), line: waitLine(c, now) };
       };
       const lead = tm[t.lead?.terminal], leadSaid = await said(t.cwd, t.lead?.session);
       return { id: t.id, kind: t.kind ?? "lead", line: t.line, cwd: t.cwd, finish: t.finish || null, proposed: t.lead?.gate?.kind === "finish" ? t.lead.gate.text : null,
-        lands: landFor(t.line, asks).map((a) => a.id), lead: { terminal: t.lead?.terminal ?? null, name: lead?.name ?? null, state: leadState(lead), message: leadSaid ? fullText(leadSaid) : "" },
+        lands: landFor(t.line, asks, Object.values(g).flat()).map((a) => a.id), lead: { terminal: t.lead?.terminal ?? null, name: lead?.name ?? null, state: leadState(lead), message: leadSaid ? fullText(leadSaid) : "" },
         needs: await Promise.all(g.needs.map(card)), working: await Promise.all(g.working.map(card)),
-        rest: await Promise.all([...g.review, ...g.queued, ...g.done].map(card)) };
+        rest: await Promise.all([...g.queued, ...g.done].map(card)) };
     })) };
   }
 
@@ -143,6 +187,27 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
       // land.running and land.last report it. One landing at a time; Decline only holds an ask still waiting for the owner.
       if (req.method === "POST" && url.pathname === "/api/land") {
         const b = await body(req);
+        // Land or Decline on a card only the owner may land (kuchbhi#1474): the landing ask the lead would raise, then the same chain
+        if (b && (b.task !== undefined || b.card !== undefined)) {
+          const k = cardOf(b), text = String(b.text ?? "").trim();
+          if (!k || !["land", "decline"].includes(b.action)) return send(res, 400, { error: "the phone cannot do that" });
+          if (b.action === "decline" && !text) return send(res, 400, { error: "write why, then Decline" });
+          if (landing) return send(res, 409, { error: "a landing is already running" });
+          await first;
+          const t = (await tasks()).find((x) => x.id === k.task), c = t?.cards.find((x) => x.id === k.card);
+          if (!c) return send(res, 404, { error: "no such card in an open task" });
+          if (!columns(t, { terms: await terms(), prs: facts, waits: clock }).needs.some((x) => x.id === c.id && x.col === "land"))
+            return send(res, 409, { error: "this card's PR is not one only you may land; its lead or its CI has it" });
+          const opts = { exec: (cmd, args) => run(cmd, args, env), hook, cwd: home };
+          if (b.action === "decline") {
+            const out = await landCard(t, c, facts[c.pr], { ...opts, hold: text });
+            return send(res, out.ok ? 200 : 409, out.ok ? { ok: true, msg: out.msg } : { error: out.msg });
+          }
+          const id = `${t.id}/${c.id}`; landing = id; landLast = null; landCache = null;
+          landCard(t, c, facts[c.pr], opts).catch((e) => ({ ok: false, msg: `not landed: ${e?.message ?? e}` }))
+            .then((out) => { landLast = { id, title: c.title, ok: out.ok, msg: out.msg, at: Date.now() }; landing = null; landCache = null; delete prRead[c.pr]; watch(); });
+          return send(res, 202, { ok: true, msg: "landing" });
+        }
         if (!b || typeof b.id !== "string" || !b.id) return send(res, 400, { error: "the phone cannot do that" });
         if (landing) return send(res, 409, { error: "a landing is already running" });
         landing = b.id; landCache = null;
@@ -191,7 +256,9 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
   // its failures go to this server's log, as each step's first error line
   run("work", ["ask", "tick"], env, Math.max(tickMs - 10_000, 1_000)); // at start too: a restart never delays it by a whole interval
   const tick = setInterval(async () => { const r = await run("work", ["ask", "tick"], env, Math.max(tickMs - 10_000, 1_000)); if (r.code || r.stderr.trim()) console.error(`ask tick (exit ${r.code}): ${r.stderr.trim()}`); }, tickMs);
-  srv.on("close", () => clearInterval(tick));
+  const watching = setInterval(watch, watchMs);
+  srv.on("close", () => { clearInterval(tick); clearInterval(watching); });
+  srv.watch = watch;
   return srv;
 }
 

@@ -1,11 +1,26 @@
 // The task board's pure logic (kuchbhi#1410), tested with node --test. main.js only reads, polls and draws.
 // A card's column is worked out from facts (its task file entry, its terminal's status, its PR), never reported by an agent.
 
-const URGENCY = ["needs", "stalled", "working", "review", "queued", "done", "parked"];
-export const COLUMNS = [["queued", "Queued"], ["working", "Working"], ["needs", "Needs you"], ["review", "In review"], ["done", "Done"]];
+// Nothing waits unseen (kuchbhi#1474): Working only while something runs (the session, its CI, or the lead, told and given 30 minutes);
+// Needs you holds gates, prompts, PRs only the owner may land (land) and anything the lead left for 30 minutes (stuck).
+const URGENCY = ["needs", "land", "stuck", "working", "ci", "lead", "queued", "done", "parked"];
+export const COLUMNS = [["queued", "Queued"], ["working", "Working"], ["needs", "Needs you"], ["done", "Done"]];
+const INTO = { ci: "working", lead: "working", land: "needs", stuck: "needs", parked: "done" };
+export const STUCK_MS = 30 * 60_000;
 
-// column(card, {term, pr}): term = the card's terminal from terminals() (null when gone), pr = "OPEN" | "MERGED" | "CLOSED" | undefined
-export function column(c, { term, pr } = {}) {
+// what a card with nothing running waits on: its CI (ci), the owner (owner), or the lead (failed, green, unknown, stalled).
+// pr = the PR's facts from the web server ({state, checks, who}), or a bare state string when only that was read
+export function waitOn(c, pr) {
+  const p = typeof pr === "string" ? { state: pr } : pr;
+  if (!c.pr || p?.state !== "OPEN") return "stalled";
+  if (p.checks === "running") return "ci";
+  if (p.checks === "failed") return "failed";
+  if (p.checks !== "green") return "unknown";
+  return p.who === "owner" ? "owner" : p.who === "lead" ? "green" : "unknown";
+}
+
+// column(card, {term, pr, wait, now}): term = the card's terminal from terminals() (null when gone), pr as waitOn, wait = its clock entry
+export function column(c, { term, pr, wait, now = Date.now() } = {}) {
   if (c.gate) return "needs";
   if (c.state === "done") return "done";
   if (c.state === "parked") return "parked";
@@ -13,27 +28,31 @@ export function column(c, { term, pr } = {}) {
   const alive = term && term.state === "live";
   if (alive && term.status === "blocked") return "needs";
   // a merged PR finishes the card only once its session stops working: a card can land one PR and start the next
-  if (pr === "MERGED" && !(alive && term.status === "working")) return "done";
+  if ((typeof pr === "string" ? pr : pr?.state) === "MERGED" && !(alive && term.status === "working")) return "done";
   if (alive && term.status === "working") return "working";
-  if (c.pr && pr === "OPEN") return "review";
-  return "stalled";
+  const w = waitOn(c, pr);
+  if (w === "ci") return "ci";
+  if (w === "owner") return "land";
+  // only the clock of this same wait counts: a card that moved on to another wait starts again
+  return wait?.why === w && now - Date.parse(wait.since) >= STUCK_MS ? "stuck" : "lead";
 }
 
 export function taskBadge(cols) {
   if (!cols.length) return "empty";
-  for (const u of ["needs", "stalled", "working"]) if (cols.includes(u)) return u;
-  return cols.some((c) => c === "queued" || c === "review") ? "working" : "done";
+  if (cols.some((c) => ["needs", "land", "stuck"].includes(c))) return "needs";
+  return cols.some((c) => ["working", "ci", "lead", "queued"].includes(c)) ? "working" : "done";
 }
 
-// columns(task, {terms, prs}): cards grouped by column; parked sits in Done and stalled in Working, each with a tag.
-// A stalled card waits on its lead (the board wakes the lead), not on the owner, so it never sits in Needs you.
-// The lead's own gate (finish line, done, question) shows as a Needs-you card with id "lead".
-export function columns(task, { terms = {}, prs = {} } = {}) {
+// columns(task, {terms, prs, waits, now}): cards grouped by column, each with its col, and for a waiting card why, its clock entry
+// (waits: the web server's clock, keyed "<task>/<card>") and its checks. The lead's own gate shows as a Needs-you card with id "lead".
+export function columns(task, { terms = {}, prs = {}, waits = {}, now = Date.now() } = {}) {
   const g = Object.fromEntries(COLUMNS.map(([k]) => [k, []]));
   for (const c of task.cards ?? []) {
-    const col = column(c, { term: c.terminal ? terms[c.terminal] ?? null : null, pr: c.pr ? prs[c.pr] : undefined });
-    const into = col === "stalled" ? "working" : col === "parked" ? "done" : col;
-    g[into].push({ ...c, col });
+    const pr = c.pr ? prs[c.pr] : undefined, wait = waits[`${task.id}/${c.id}`];
+    const col = column(c, { term: c.terminal ? terms[c.terminal] ?? null : null, pr, wait, now });
+    const extra = ["ci", "lead", "land", "stuck"].includes(col) ? { why: waitOn(c, pr), ...(wait ? { wait } : {}),
+      ...(pr?.total !== undefined ? { checks: { done: pr.done, total: pr.total } } : {}), ...(pr?.ownerWhy ? { ownerWhy: pr.ownerWhy } : {}) } : {};
+    g[INTO[col] ?? col].push({ ...c, col, ...extra });
   }
   // an ask's answer is titled by what the owner typed (kuchbhi#1452)
   if (task.lead?.gate) g.needs.unshift({ id: "lead", title: task.kind === "ask" ? task.line : "Lead", gate: task.lead.gate, terminal: task.lead.terminal, col: "needs" });
@@ -64,19 +83,48 @@ export function logPath(home, cwd, session) {
   return `${home}/.claude/projects/${String(cwd).replace(/[/.]/g, "-")}/${session}.jsonl`;
 }
 
-// cards that moved into done, stalled or review since the last look; the first look (prev null) and new cards wake nobody
-export function wakes(prev, now) {
-  if (!prev) return [];
-  return Object.entries(now).filter(([id, col]) => id in prev && prev[id] !== col && ["done", "stalled", "review"].includes(col)).map(([id, col]) => ({ id, col }));
+// the line a lead gets for one card, by what the card waits on
+const WAKE = { green: ": its PR is green and yours to land. Land it.", failed: ": its PR checks failed. Get them fixed.",
+  stalled: " is idle with nothing to show. Check on it.", unknown: ": the board cannot read its PR checks. Look at the PR.", done: " is done." };
+export const wakeLine = (id, title, why) => `${id} (${title})${WAKE[why] ?? ` is ${why}.`}`;
+
+// The one clock (kuchbhi#1474), kept by the web server in a file next to the task files: per card that waits on the lead, why,
+// since when and when the lead was told. The same wait keeps its entry; another wait starts a new one; no wait drops it.
+// A card that turns done is told once too; the first look after a start (prevCols null) tells nobody a card is done.
+export function boardClock({ tasks, terms = {}, prs = {}, prev = {}, prevCols = null, at }) {
+  const waits = {}, cols = {}, clock = {}, wake = [];
+  for (const t of tasks) for (const c of Object.values(columns(t, { terms, prs })).flat()) {
+    if (c.id === "lead") continue;
+    const k = `${t.id}/${c.id}`; cols[k] = c.col;
+    if (c.col === "lead") waits[k] = c.why;
+    else if (c.col === "done" && (prev[k]?.why === "done" || (prevCols && k in prevCols && prevCols[k] !== "done"))) waits[k] = "done";
+  }
+  for (const [k, why] of Object.entries(waits)) clock[k] = prev[k]?.why === why ? prev[k] : { why, since: at, told: null };
+  for (const t of tasks) {
+    const keys = Object.keys(clock).filter((k) => k.startsWith(`${t.id}/`) && !clock[k].told);
+    if (!keys.length || !leadCanTake(terms[t.lead?.terminal])) continue;
+    const line = (k) => { const id = k.slice(t.id.length + 1); return wakeLine(id, t.cards.find((c) => c.id === id)?.title ?? id, clock[k].why); };
+    wake.push({ task: t.id, keys, text: `Board: ${keys.map(line).join(" ")}` });
+  }
+  return { clock, cols, wake };
 }
 
-// the line a lead gets for one card; a PR in review waits on someone, so the lead lands it or asks the owner
-export const wakeLine = (id, title, col) => col === "review"
-  ? `${id} (${title}) has an open PR: land it, or raise a landing ask if only the owner may land it` : `${id} (${title}) is ${col}`;
+// a waiting card's line: what runs, or who it waits on and when they were told
+const mins = (iso, now) => Math.floor((now - Date.parse(iso)) / 60000);
+const LEAD_WAIT = { green: "Waiting on the lead to land", failed: "Checks failed, waiting on the lead", stalled: "Idle, waiting on the lead", unknown: "Checks unclear, waiting on the lead" };
+const STUCK_END = { green: "hasn't landed it.", failed: "the checks still fail.", stalled: "the card is still idle.", unknown: "nothing moved." };
+export function waitLine(c, now = Date.now()) {
+  if (c.col === "ci") return c.checks?.total ? `CI running · ${c.checks.done} of ${c.checks.total} checks done` : "CI running";
+  if (c.col === "land") return `Only you may land it${c.ownerWhy ? `: ${c.ownerWhy}` : ""}.`;
+  if (c.col === "stuck") return `The lead was told ${mins(c.wait?.told ?? c.wait?.since, now)} min ago and ${STUCK_END[c.why] ?? "nothing moved."}`;
+  if (c.col !== "lead") return "";
+  const told = c.wait?.told, m = told ? mins(told, now) : null;
+  return `${LEAD_WAIT[c.why] ?? "Waiting on the lead"}${!c.wait ? "" : !told ? ", not told yet: it is busy" : m < 1 ? ", told just now" : `, told ${m} min ago`}`;
+}
 
 export function cliArgv(args) { return ["work", ["task", ...args]]; }
 
-export const COL_TEXT = { needs: "needs you", stalled: "idle, the lead is told", parked: "parked", working: "working", review: "in review", queued: "queued", done: "done" };
+export const COL_TEXT = { needs: "needs you", parked: "parked", working: "working", queued: "queued", done: "done" };
 
 // the board's one line reaches the lead only between turns: typed into a prompt it could pick that prompt's answer.
 // A lead whose terminal is gone takes it too: `task send` resumes the session.
@@ -316,6 +364,22 @@ const PASSED = ["SUCCESS", "SKIPPED", "NEUTRAL"];
 export const checksPass = (rollup) => Array.isArray(rollup) && rollup.every((c) => PASSED.includes(String(c.conclusion ?? c.state ?? "").toUpperCase()));
 const WAITING = ["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS"];
 const running = (rollup) => Array.isArray(rollup) && rollup.some((c) => !c.conclusion && (!c.state || WAITING.includes(String(c.state).toUpperCase())));
+const FAILED = ["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"];
+
+// a PR's checks as the board waits on them (kuchbhi#1474): none = green, any still going = running, any failure = failed, else unknown
+export function checksState(rollup) {
+  if (!Array.isArray(rollup)) return { checks: "unknown", done: 0, total: 0 };
+  const failed = rollup.some((c) => FAILED.includes(String(c.conclusion || c.state || "").toUpperCase()));
+  return { checks: running(rollup) ? "running" : failed ? "failed" : checksPass(rollup) ? "green" : "unknown",
+    done: rollup.filter((c) => !running([c])).length, total: rollup.length };
+}
+
+// who may land a green PR, by the landing hook's own answer: "owner" when it says only the owner lands it, null when it could
+// not decide (GitHub unreadable, no verdict), else "lead" (it lands once it writes its record, or lands it now)
+export function landWho(v) {
+  if (!v || (!v.ok && (!v.why || /retry|no verdict/.test(v.why)))) return null;
+  return !v.ok && /only the owner lands it/.test(v.why) ? "owner" : "lead";
+}
 
 // one PR of an ask, as GitHub shows it now (views: "<repo>#<n>" -> gh pr view state, headRefOid, statusCheckRollup)
 function prStatus(p, v) {
@@ -348,12 +412,13 @@ const LAND_KINDS = ["pr", "hooks"];
 // what a Needs-you card asks of the owner (kuchbhi#1451): land a PR, answer a prompt in its terminal (no gate: column() put it in
 // Needs because the terminal is blocked, often a command to approve), answer a question, or approve anything else
 export function askKind(c) {
+  if (c.col === "land" || c.col === "stuck") return c.col;
   if (c.col !== "needs") return null;
   if (!c.gate) return "command";
   if (c.gate.kind === "answer") return "answer";
   return LAND_KINDS.includes(c.gate.kind) ? "land" : c.gate.kind === "question" ? "question" : "approve";
 }
-export const KIND_LABEL = { answer: "💬 Answer", land: "⇡ Land", command: "⌘ Command", question: "? Question", approve: "✓ Approve" };
+export const KIND_LABEL = { answer: "💬 Answer", land: "⇡ Land", command: "⌘ Command", question: "? Question", approve: "✓ Approve", stuck: "⚠ Stuck" };
 
 // an ask's answer gate (kuchbhi#1452): the answer, then a "Recommend:" route, then "Details:" evidence
 // Only a line that starts with the word splits, so "click Details: …" in the answer stays whole; **Recommend:** counts too.
@@ -369,8 +434,16 @@ export function answerParts(text) {
 export const askExpired = (t, now, term) => t?.kind === "ask" && t.lead?.gate?.kind === "answer" && term?.status !== "working"
   && now - Date.parse(String(t.lead.gate.at).split("#")[0]) > 86_400_000;
 
-// the landing asks that show in a task's Needs you: those whose epic the task's line names
-export const landFor = (line, asks) => asks.filter((a) => hasKey(String(line ?? ""), a.epic));
+// a PR link as owner/repo#N; the task's epic is the first owner/repo#N in its line
+export const prRef = (url) => { const m = String(url ?? "").match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/); return m ? `${m[1]}#${m[2]}` : null; };
+export const taskEpic = (line) => String(line ?? "").match(/\b[\w.-]+\/[\w.-]+#\d+\b/)?.[0] ?? null;
+
+// the landing asks that show in a task's Needs you: those whose epic the task's line names, less those whose every PR
+// a Land card of the task already shows
+export const landFor = (line, asks, cards = []) => {
+  const shown = new Set(cards.filter((c) => c.col === "land").map((c) => prRef(c.pr)));
+  return asks.filter((a) => hasKey(String(line ?? ""), a.epic) && !(a.prs?.length && a.prs.every((p) => shown.has(`${p.repo}#${p.pr}`))));
+};
 
 // a landing ask shows in the Needs you of the task whose line names its epic; only one no open task names stays apart
 export const orphanLands = (tasks, asks) => asks.filter((a) => !tasks.some((t) => hasKey(String(t.line ?? ""), a.epic)));
@@ -420,6 +493,36 @@ export async function land(a, views, { exec, hook, cwd, say = () => {} }) {
     if (!(await record())) return { ok: false, msg: `${ref} landed, but the ask did not record it` };
   }
   return done(true, a.after_landing?.length ? `landed. Next: ${a.after_landing.join("; ")}` : "landed");
+}
+
+// Land on a card only the owner may land (kuchbhi#1474): the landing ask the lead would raise for this PR and head (or the open
+// one), answered Merge by the owner, then the same chain as a landing ask. hold = the owner's reason: Hold instead, and the card
+// is told why. f = the PR's facts from the web server.
+const ASK_SH = 'f=$(mktemp) || exit 1; printf "%s\\n" "$1" > "$f"; shift; work "$@" --file "$f"; r=$?; rm -f "$f"; exit $r';
+export async function landCard(t, c, f, { exec, hook, cwd, say = () => {}, hold = null }) {
+  const ref = prRef(c.pr), epic = taskEpic(t.line), last = (r) => String(r?.stderr ?? "").trim().split("\n").pop();
+  if (!ref || !f?.head) return { ok: false, msg: "not landed: the board has not read this PR yet" };
+  if (!epic) return { ok: false, msg: "not landed: the task's line names no epic (owner/repo#N)" };
+  const [repo, n] = ref.split("#");
+  let open = []; try { open = JSON.parse((await exec("work", ["ask", "open", "--kind", "merge"])).stdout); } catch {}
+  let a = (Array.isArray(open) ? open : []).find((x) => ["waiting", "approved"].includes(x.state) && x.prs.some((p) => `${p.repo}#${p.pr}` === ref && p.head === f.head));
+  if (!a) {
+    const q = `1. Land ${ref} (${c.title})?\n   a) Merge => The board lands it now\n   b) Hold => It stays open and the card is told why`;
+    const r = await exec("sh", ["-c", ASK_SH, "sh", q, "ask", "ask", c.issue ?? epic, "--role", "lead", "--kind", "merge", "--epic", epic, "--pr", ref, "--head", f.head,
+      "--title", `Land ${c.title} (${ref})`, "--today", `${ref} is green and only you may land it.`, "--after", "The board lands it through the landing hook.",
+      "--checked", `Checks passed on ${f.head.slice(0, 7)}; the landing hook says only the owner lands it.`, "--why-you", f.ownerWhy ? `${f.ownerWhy}.` : "The landing hook says only the owner lands it.",
+      "--batch-key", `merge:${epic}`]).catch((e) => ({ code: 1, stderr: String(e) }));
+    const id = String(r?.stdout ?? "").trim().split("\n").pop();
+    if (r?.code !== 0 || !id) return { ok: false, msg: `not landed: the landing ask was not raised: ${last(r)}` };
+    a = { id, title: `Land ${c.title} (${ref})`, state: "waiting", after_landing: [], prs: [{ id, repo, pr: Number(n), head: f.head, key: null, progress: null }] };
+  }
+  if (hold) {
+    const r = await exec("work", ["ask", "answer", a.id, "--key", "b", "--by", "owner", "--via", "screen", "--note", hold]).catch((e) => ({ code: 1, stderr: String(e) }));
+    if (r?.code !== 0) return { ok: false, msg: `not held: ${last(r)}` };
+    await exec("work", ["task", "send", t.id, c.id, `The owner held PR ${ref}: ${hold}`]).catch(() => null);
+    say(`held ${ref}`); return { ok: true, msg: `held ${ref}` };
+  }
+  return land(a, { [ref]: { state: "OPEN", headRefOid: f.head } }, { exec, hook, cwd, say });
 }
 
 // the selected card as {col, row} over the columns' card counts; col -1 is the lead strip

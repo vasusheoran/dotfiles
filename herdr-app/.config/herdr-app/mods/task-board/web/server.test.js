@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,10 +17,13 @@ const TASKS = [{ id: "device-apps", line: "Device apps (o/r#11)", cwd: ws, state
     decisions: [{ kind: "question", text: "Q?", answer: "test flight has 1.6.1", at: "2026-11-30T15:56:03Z" }] },
     { id: "c4", title: "Fuzz step", issue: "o/r#1431", state: "started", terminal: null, session: null,
       gate: { kind: "pr", text: "Land PR #1431 on main? See https://github.com/o/r/pull/1431", at: "x#4" }, decisions: [] },
-    { id: "c5", title: "Stuck at a prompt", issue: "o/r#1440", state: "started", terminal: "t5", session: null, decisions: [] }] },
+    { id: "c5", title: "Stuck at a prompt", issue: "o/r#1440", state: "started", terminal: "t5", session: null, decisions: [] },
+    { id: "c6", title: "Stage rollup", issue: "o/r#1424", state: "started", terminal: "t6", session: null, pr: "https://github.com/o/r/pull/31", decisions: [] },
+    { id: "c7", title: "Workflow lint", issue: "o/r#1442", state: "started", terminal: "t7", session: null, pr: "https://github.com/o/r/pull/32", decisions: [] },
+    { id: "c8", title: "Fuzz step", issue: "o/r#1433", state: "started", terminal: "t8", session: null, pr: "https://github.com/o/r/pull/33", decisions: [] }] },
   { id: "why-totp", line: "why is TOTP failing?", kind: "ask", cwd: ws, state: "open", finish: "",
     lead: { terminal: null, session: null, gate: { kind: "answer", text: "Two seeds.\nRecommend: close this.\nDetails:\nVault paths differ", at: "z#1" }, decisions: [] }, cards: [] }];
-const H = "a".repeat(40);
+const H = "a".repeat(40), H3 = "c".repeat(40);
 const ASKS = [{ id: "a-9", epic: "o/r#11", title: "Land the hook fix", why_you: "It changes a hook.", ts: "2026-12-01T08:00:00Z", state: "waiting", after_landing: ["roll stage"],
   prs: [{ id: "a-9", repo: "o/r", pr: 7, head: H, key: null, progress: null, reason: null }] }];
 let srv, base, host;
@@ -30,14 +33,20 @@ before(async () => {
   mkdirSync(bin); mkdirSync(join(ws, "reels"), { recursive: true }); writeFileSync(join(ws, "reels", "r1.mp4"), "0123456789");
   writeFileSync(join(ws, "page.html"), "<script>fetch('/api/act')</script>"); writeFileSync(join(ws, "locked.txt"), "x"); chmodSync(join(ws, "locked.txt"), 0);
   const fake = (name, body) => { writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> "${log}"\n${body}\n`); chmodSync(join(bin, name), 0o755); };
-  fake("work", `case "$1 $2" in "task ls") cat "${join(dir, "tasks.json")}";; "ask open") cat "${join(dir, "asks.json")}";; "ask pending") cat "${join(dir, "pending.jsonl")}";; esac; exit 0`);
-  fake("hc", `case "$1" in ls) echo '{"terminals":[{"address":"t1","name":"device-apps-lead","state":"live","status":"idle"},{"address":"t2","name":"device-apps-c2","state":"live","status":"working"},{"address":"t5","name":"device-apps-c5","state":"live","status":"blocked"}]}';; read) echo "screen of $2";; esac`);
-  fake("gh", `case "$1 $2" in "project item-list") cat "${join(dir, "items.json")}";; "api graphql") cat "${join(dir, "epics.json")}";; "pr view") cat "${join(dir, "pr.json")}";; "issue view") [ "$3" = 11 ] && printf %s '{"body":"Sort the categories.\\n\\nEnds when #12 is closed."}' || exit 1;; esac`);
+  fake("work", `case "$1 $2" in "task ls") cat "${join(dir, "tasks.json")}";; "ask open") cat "${join(dir, "asks.json")}";; "ask pending") cat "${join(dir, "pending.jsonl")}";; "ask ask") echo a-50;; "ask answer") case "$*" in *"--key a"*) touch "${join(dir, "approved")}";; esac;; esac; exit 0`);
+  fake("hc", `case "$1" in ls) echo '{"terminals":[{"address":"t1","name":"device-apps-lead","state":"live","status":"idle"},{"address":"t2","name":"device-apps-c2","state":"live","status":"working"},{"address":"t5","name":"device-apps-c5","state":"live","status":"blocked"},{"address":"t6","state":"live","status":"idle"},{"address":"t7","state":"live","status":"idle"},{"address":"t8","state":"live","status":"idle"}]}';; read) echo "screen of $2";; esac`);
+  fake("gh", `case "$1 $2" in "project item-list") cat "${join(dir, "items.json")}";; "api graphql") cat "${join(dir, "epics.json")}";; "pr view") n=\${3##*/}; if [ -f "${join(dir, "prs")}/$n.json" ]; then cat "${join(dir, "prs")}/$n.json"; else cat "${join(dir, "pr.json")}"; fi;; "issue view") [ "$3" = 11 ] && printf %s '{"body":"Sort the categories.\\n\\nEnds when #12 is closed."}' || exit 1;; esac`);
   writeFileSync(join(dir, "pending.jsonl"), JSON.stringify({ card: "zakshahq/kuchbhi#12", title: "Which list first?", open: true }) + "\n");
   writeFileSync(join(dir, "asks.json"), JSON.stringify(ASKS));
   writeFileSync(join(dir, "pr.json"), JSON.stringify({ state: "OPEN", headRefOid: H, statusCheckRollup: [{ conclusion: "SUCCESS" }] }));
   const hook = join(dir, "workspace/vasu/homelab/scripts/claude-global"); mkdirSync(hook, { recursive: true });
-  writeFileSync(join(hook, "merge-green.sh"), `cat > /dev/null; echo "hook" >> "${log}"; cat "${join(dir, "verdict.json")}"\n`);
+  writeFileSync(join(hook, "merge-green.sh"), `n=$(sed -n 's/.*pr merge \\([0-9]*\\).*/\\1/p'); echo "hook" >> "${log}"; if [ -f "${dir}/verdict-$n.json" ] && [ ! -f "${dir}/approved" ]; then cat "${dir}/verdict-$n.json"; else cat "${join(dir, "verdict.json")}"; fi\n`);
+  mkdirSync(join(dir, "prs")); mkdirSync(join(dir, "handoffs", "tasks"), { recursive: true });
+  writeFileSync(join(dir, "prs", "31.json"), JSON.stringify({ state: "OPEN", headRefOid: H3, statusCheckRollup: [{ conclusion: "SUCCESS" }, { conclusion: "", status: "IN_PROGRESS" }, { state: "PENDING" }] }));
+  writeFileSync(join(dir, "prs", "32.json"), JSON.stringify({ state: "OPEN", headRefOid: H3, statusCheckRollup: [{ conclusion: "SUCCESS" }] }));
+  writeFileSync(join(dir, "prs", "33.json"), JSON.stringify({ state: "OPEN", headRefOid: H3, statusCheckRollup: [{ conclusion: "SUCCESS" }] }));
+  writeFileSync(join(dir, "verdict-32.json"), verdict("deny", "refused: PR #32 touches protected or customer-facing files; only the owner lands it. Put a merge ask on the screen"));
+  writeFileSync(join(dir, "verdict-33.json"), verdict("deny", "refused: no merge-ok record for PR #33"));
   writeFileSync(join(dir, "verdict.json"), verdict("allow"));
   writeFileSync(join(dir, "tasks.json"), JSON.stringify(TASKS));
   const item = (number, title, status, priority = "P2") => ({ status, priority, content: { number, title, repository: "zakshahq/kuchbhi", url: `https://github.com/zakshahq/kuchbhi/issues/${number}` } });
@@ -242,7 +251,7 @@ test("when the body does not load the cards still show; an unknown or malformed 
 // Needs you says what kind of ask each card is (kuchbhi#1451)
 test("each Needs-you card carries its kind, and a task lists the landing asks for its epic", async () => {
   const s = await (await fetch(base + "/api/state", { headers: { cookie: await login() } })).json(), t = s.tasks[0];
-  assert.deepEqual(t.needs.map((c) => [c.id, c.kind]).sort(), [["c2", "approve"], ["c4", "land"], ["c5", "command"], ["lead", "approve"]]);
+  assert.deepEqual(t.needs.map((c) => [c.id, c.kind]).sort(), [["c2", "approve"], ["c4", "land"], ["c5", "command"], ["c7", "land"], ["lead", "approve"]]);
   assert.deepEqual(t.lands, ["a-9"]);
   assert.equal(s.land.asks[0].epic, "o/r#11");
 });
@@ -259,4 +268,77 @@ test("the server runs `work ask tick` on a timer, so an answer a busy lead refus
   const s = await start({ host: "127.0.0.1", port: 0, allow: ["127.0.0.1"], passFile: join(dir, "pass.hash"), roots: [ws], path: `${bin}:/usr/bin:/bin`, home: dir, tickMs: 50 });
   await new Promise((r) => setTimeout(r, 300)); s.close();
   assert.match(readFileSync(log, "utf8"), /^work ask tick$/m);
+});
+
+// kuchbhi#1474: no In review; the server keeps one clock next to the task files and wakes the lead
+const clockFile = () => join(dir, "handoffs", "tasks", ".waiting.json");
+const readClock = () => JSON.parse(readFileSync(clockFile(), "utf8"));
+const sends = () => readFileSync(log, "utf8").split("\n").filter((l) => l.startsWith("work task send device-apps lead "));
+
+test("no card is In review: CI running stays in Working with its line, a PR only the owner may land is a Land card in Needs you", async () => {
+  const s = await (await fetch(base + "/api/state", { headers: { cookie: await login() } })).json(), t = s.tasks[0];
+  const all = [...t.needs, ...t.working, ...t.rest];
+  assert.ok(all.every((c) => c.col !== "review"));
+  const c6 = t.working.find((c) => c.id === "c6"), c7 = t.needs.find((c) => c.id === "c7"), c8 = t.working.find((c) => c.id === "c8");
+  assert.deepEqual([c6.col, c6.line], ["ci", "CI running · 1 of 3 checks done"]);
+  assert.deepEqual([c7.col, c7.kind], ["land", "land"]); assert.match(c7.line, /^Only you may land it: /);
+  assert.equal(c8.col, "lead"); assert.match(c8.line, /^Waiting on the lead to land, /);
+});
+
+test("a card waiting on the lead wakes it once; the clock file keeps since and told, and a restarted server tells nobody again", async () => {
+  rmSync(clockFile(), { force: true }); rmSync(join(dir, "approved"), { force: true }); writeFileSync(log, "");
+  const again = () => start({ host: "127.0.0.1", port: 0, allow: ["127.0.0.1"], passFile: join(dir, "pass.hash"), roots: [ws], path: `${bin}:/usr/bin:/bin`, home: dir, tickMs: 600_000, watchMs: 600_000 });
+  const s1 = await again();
+  try {
+    await s1.watch();
+    assert.deepEqual(sends(), ["work task send device-apps lead Board: c8 (Fuzz step): its PR is green and yours to land. Land it."]);
+    await s1.watch();
+  } finally { s1.close(); }
+  const c = readClock().clock["device-apps/c8"];
+  assert.equal(c.why, "green"); assert.ok(c.since); assert.equal(c.told, c.since);
+  assert.equal(readClock().clock["device-apps/c7"], undefined, "an owner-only PR waits on the owner, not the lead");
+  assert.equal(sends().length, 1, "told once");
+  const s2 = await again();
+  try { await s2.watch(); } finally { s2.close(); }
+  assert.equal(sends().length, 1, "a restart keeps the clock");
+  assert.deepEqual(readClock().clock["device-apps/c8"], c);
+});
+
+test("after 30 minutes on the clock the card is Stuck in Needs you, read back from the clock file after a restart", async () => {
+  const f = readClock(), old = new Date(Date.now() - 31 * 60_000).toISOString();
+  f.clock["device-apps/c8"] = { ...f.clock["device-apps/c8"], since: old, told: old };
+  writeFileSync(clockFile(), JSON.stringify(f));
+  const s2 = await start({ host: "127.0.0.1", port: 0, allow: ["127.0.0.1"], passFile: join(dir, "pass.hash"), roots: [ws], path: `${bin}:/usr/bin:/bin`, home: dir, tickMs: 600_000, watchMs: 600_000 });
+  try {
+    const b = `http://127.0.0.1:${s2.address().port}`, h = { "content-type": "application/json", origin: `http://127.0.0.1:${s2.address().port}` };
+    const cookie = (await fetch(b + "/api/login", { method: "POST", headers: h, body: JSON.stringify({ pass: "open sesame" }) })).headers.get("set-cookie").split(";")[0];
+    const s = await (await fetch(b + "/api/state", { headers: { cookie } })).json(), c8 = s.tasks[0].needs.find((c) => c.id === "c8");
+    assert.deepEqual([c8.col, c8.kind], ["stuck", "stuck"]); assert.match(c8.line, /^The lead was told 31 min ago/);
+  } finally { s2.close(); }
+});
+
+test("Land on a card raises the landing ask, records the owner's Merge and lands the PR through the hook", async () => {
+  const cookie = await login(); writeFileSync(log, "");
+  try {
+    assert.equal((await post("/api/land", { task: "device-apps", card: "c8", action: "land" }, { cookie })).status, 409, "the lead lands this one");
+    const r = await post("/api/land", { task: "device-apps", card: "c7", action: "land" }, { cookie });
+    assert.equal(r.status, 202);
+    const last = await landed(cookie);
+    assert.equal(last.ok, true, last.msg);
+    const calls = readFileSync(log, "utf8");
+    assert.match(calls, new RegExp(`^work ask ask o/r#1442 .*--kind merge .*--pr o/r#32 --head ${H3} .*--batch-key merge:o/r#11`, "m"));
+    assert.match(calls, /^work ask answer a-50 --key a --by owner --via screen/m);
+    assert.match(calls, new RegExp(`^gh pr merge 32 --squash --match-head-commit ${H3} -R o/r --delete-branch$`, "m"));
+  } finally { rmSync(join(dir, "approved"), { force: true }); }
+});
+
+test("Decline on a Land card needs a reason, holds it and tells the card; a bad card id is refused", async () => {
+  const cookie = await login(); writeFileSync(log, "");
+  assert.equal((await post("/api/land", { task: "device-apps", card: "c7", action: "decline", text: " " }, { cookie })).status, 400);
+  assert.equal((await post("/api/land", { task: "device-apps", card: "c7", action: "decline", text: "not before the release" }, { cookie })).status, 200);
+  const calls = readFileSync(log, "utf8");
+  assert.match(calls, /^work ask answer a-50 --key b --by owner --via screen --note not before the release$/m);
+  assert.match(calls, /^work task send device-apps c7 The owner held PR o\/r#32: not before the release$/m);
+  assert.doesNotMatch(calls, /pr merge/);
+  assert.equal((await post("/api/land", { task: "../x", card: "c7", action: "land" }, { cookie })).status, 400);
 });
