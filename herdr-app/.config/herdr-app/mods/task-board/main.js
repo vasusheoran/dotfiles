@@ -242,7 +242,7 @@ export default class TaskBoard extends View {
 
   landStrip(t) {
     // each landing sits in its task's Needs you; this strip keeps only asks no open task names, so none is lost
-    const views = orphanLands(this.tasks, this.land ?? []).map((a) => [a, landView(a, this.landViews ?? {})]), ready = views.filter(([, v]) => v.landable);
+    const views = orphanLands(this.tasks, this.land ?? []).map((a) => [a, landView(a, this.landViews ?? {})]).filter(([, v]) => !v.settled), ready = views.filter(([, v]) => v.landable);
     if (!views.length && !this.landErr) return null;
     return v_flex().id("land").w_full().flex_none().px(14).py(8).gap(6).border_b(1).border_color(t.border)
       .child(h_flex().w_full().gap(8).items_center()
@@ -658,7 +658,7 @@ export default class TaskBoard extends View {
           .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.openOverview(this.parked.key, this.parked.title, cx))
           .child(sans(12, t.muted, this.parked.title).w_full().truncate()).child(mono(10, t.accent, "not started · click to see it"))))
         .children(this.tasks.map((x) => {
-        const badge = taskBadge([...Object.values(this.groups(x)).flat().map((c) => c.col), ...landFor(x.line, this.land ?? []).map(() => "needs")]), dot = { needs: t.accent, stalled: t.blocked, working: t.working }[badge] ?? t.dim;
+        const badge = taskBadge([...Object.values(this.groups(x)).flat().map((c) => c.col), ...landFor(x.line, this.land ?? []).filter((a) => !landView(a, this.landViews ?? {}).settled).map(() => "needs")]), dot = { needs: t.accent, stalled: t.blocked, working: t.working }[badge] ?? t.dim;
         return h_flex().id(`task:${x.id}`).w_full().px(folded ? 18 : 12).py(7).gap(8).items_center().cursor_pointer().when(x.id === this.sel, (e) => e.bg(t.selected))
           .on_click((_e, cx) => { this.pickTask(x.id); cx.notify(); })
           .child(div().size(8).flex_none().rounded(4).bg(dot)).when(!folded, (e) => e.child(sans(12, t.foreground, x.line).flex_1().min_w(0).truncate()));
@@ -691,7 +691,7 @@ export default class TaskBoard extends View {
     this.selKey = this.selId && this.selId !== "@lead" ? `${tk.id}/${this.selId}` : null;
     if (this.selId) (this.lastSel ??= {})[tk.id] = this.selId;
     const ids = COLUMNS.map(([k]) => g[k].map((x) => x.id));
-    const lands = (shut ? [] : landFor(tk.line, this.land ?? [])).map((a) => [a, landView(a, this.landViews ?? {})]);
+    const lands = (shut ? [] : landFor(tk.line, this.land ?? [])).map((a) => [a, landView(a, this.landViews ?? {})]).filter(([, v]) => !v.settled);
     const cols = h_flex().id("cols").w_full().flex_1().min_h(0).gap(8).p(10).items_start()
       .on_click((_e, cx) => { this.select(clickSel(this.lastSel?.[tk.id], ids)); cx.notify(); }).children(COLUMNS.map(([k, label]) => {
       const extra = k === "needs" ? lands : [], n = g[k].length + extra.length;
