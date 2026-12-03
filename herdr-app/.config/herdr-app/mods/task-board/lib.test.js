@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, landGates, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, landGates, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -711,4 +711,12 @@ test("an ask whose answer waits a day with no follow-up is due to close; a lead 
   assert.equal(askExpired(ask(null), t), false);
   assert.equal(askExpired({ lead: { gate: { kind: "answer", at } } }, t), false);
   assert.equal(askExpired(ask({ kind: "answer", at }), t, { state: "live", status: "working" }), false, "a session still working on a follow-up is left alone");
+});
+
+test("clicking the board brings back the last selected card, or the lead when that card is gone", () => {
+  const ids = [["c1"], ["c2", "c3"], [], [], []];
+  assert.equal(clickSel("c3", ids), "c3");
+  assert.equal(clickSel("@lead", ids), "@lead");
+  assert.equal(clickSel("c9", ids), "@lead", "a card that left the board");
+  assert.equal(clickSel(null, ids), "@lead", "nothing selected before");
 });

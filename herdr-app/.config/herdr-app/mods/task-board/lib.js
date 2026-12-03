@@ -435,6 +435,9 @@ export function findSel(ids, id) {
   return null;
 }
 
+// clicking the board itself: the card selected last on this task while it is still there, else the lead
+export const clickSel = (last, ids) => (last && last !== "@lead" && findSel(ids, last) ? last : "@lead");
+
 // a button label split as [before, the key's letter, after, key shown apart]: the letter is marked, or the key is added
 export function keyMark(label, key) {
   const i = key ? label.toLowerCase().indexOf(key.toLowerCase()) : -1;
