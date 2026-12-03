@@ -498,3 +498,11 @@ test("a long pass keeps writing the clock file's time on a timer, not only when 
     await s1.watch();
   } finally { s1.close(); rmSync(join(dir, "slowls"), { force: true }); }
 });
+
+test("the sign-in form has a fixed username beside the passphrase, so a password manager can save and fill it", () => {
+  const page = readFileSync(new URL("./page.html", import.meta.url), "utf8");
+  const form = page.match(/<form class="login"[\s\S]*?<\/form>/)?.[0] ?? "";
+  assert.match(form, /<input[^>]*autocomplete="username"[^>]*>/);
+  assert.match(form, /<input[^>]*name="username"[^>]*value="task-board"[^>]*>|<input[^>]*value="task-board"[^>]*name="username"[^>]*>/);
+  assert.match(form, /<input[^>]*type="password"[^>]*name="password"[^>]*autocomplete="current-password"[^>]*>/);
+});

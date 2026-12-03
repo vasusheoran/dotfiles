@@ -300,7 +300,8 @@ function render() {
   const app = document.getElementById("app");
   if (!S.signedIn) {
     app.innerHTML = `<form class="login"><div class="ttl" style="font-size:18px">Task board</div><div class="meta">Sign in once on this phone.</div>
-      <input type="password" id="pass" autocomplete="current-password" placeholder="Passphrase"><button class="btn pri" type="submit">Sign in</button></form>`;
+      <input type="text" name="username" value="task-board" autocomplete="username" readonly aria-hidden="true" tabindex="-1" style="position:absolute;left:-9999px;width:1px;height:1px">
+      <input type="password" id="pass" name="password" autocomplete="current-password" placeholder="Passphrase"><button class="btn pri" type="submit">Sign in</button></form>`;
     app.querySelector("form").onsubmit = async (e) => {
       e.preventDefault();
       try {
