@@ -36,8 +36,10 @@ before(async () => {
   const fake = (name, body) => { writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> "${log}"\n${body}\n`); chmodSync(join(bin, name), 0o755); };
   fake("work", `[ "$1" = pr-customer ] && { [ "$3" = 34 ]; exit $?; }
 [ "$1 $2" = "task send" ] && [ -f "${join(dir, "sendfail")}" ] && exit 1
+[ "$1 $2 $4" = "task send lead" ] && [ -f "${join(dir, "slowsend")}" ] && sleep 1
+[ "$1 $2" = "task ls" ] && [ -f "${join(dir, "slowls")}" ] && sleep 1
 case "$1 $2" in "task ls") cat "${join(dir, "tasks.json")}";; "ask open") cat "${join(dir, "asks.json")}";; "ask pending") cat "${join(dir, "pending.jsonl")}";; "ask ask") echo a-50;; "ask answer") case "$*" in *"--key a"*) touch "${join(dir, "approved")}";; esac;; esac; exit 0`);
-  fake("hc", `case "$1" in ls) echo '{"terminals":[{"address":"t1","name":"device-apps-lead","state":"live","status":"idle"},{"address":"t2","name":"device-apps-c2","state":"live","status":"working"},{"address":"t5","name":"device-apps-c5","state":"live","status":"blocked"},{"address":"t6","state":"live","status":"idle"},{"address":"t7","state":"live","status":"idle"},{"address":"t8","state":"live","status":"idle"}]}';; read) echo "screen of $2";; esac`);
+  fake("hc", `case "$1" in ls) [ -f "${join(dir, "leadbusy")}" ] && s=working || s=idle; echo '{"terminals":[{"address":"t1","name":"device-apps-lead","state":"live","status":"'$s'"},{"address":"t2","name":"device-apps-c2","state":"live","status":"working"},{"address":"t5","name":"device-apps-c5","state":"live","status":"blocked"},{"address":"t6","state":"live","status":"idle"},{"address":"t7","state":"live","status":"idle"},{"address":"t8","state":"live","status":"idle"}]}';; read) echo "screen of $2";; esac`);
   fake("gh", `case "$1 $2" in "project item-list") cat "${join(dir, "items.json")}";; "api graphql") cat "${join(dir, "epics.json")}";; "pr view") [ -f "${join(dir, "ghdown")}" ] && exit 1; n=\${3##*/}; if [ -f "${join(dir, "prs")}/$n.json" ]; then cat "${join(dir, "prs")}/$n.json"; else cat "${join(dir, "pr.json")}"; fi;; "issue view") [ "$3" = 11 ] && printf %s '{"body":"Sort the categories.\\n\\nEnds when #12 is closed."}' || exit 1;; esac`);
   writeFileSync(join(dir, "pending.jsonl"), JSON.stringify({ card: "zakshahq/kuchbhi#12", title: "Which list first?", open: true }) + "\n");
   writeFileSync(join(dir, "asks.json"), JSON.stringify(ASKS));
@@ -361,7 +363,7 @@ test("a declined card leaves Needs you: it waits on the card in Working, the dec
   const s = await (await fetch(base + "/api/state", { headers: { cookie: await login() } })).json(), c7 = s.tasks[0].working.find((c) => c.id === "c7");
   assert.deepEqual([c7.col, c7.line], ["lead", "Declined: not before the release, waiting on the card"]);
   assert.ok(!s.tasks[0].needs.some((c) => c.id === "c7"));
-  const d = readClock().declined["device-apps/c7"];
+  const d = readClock().declined?.["device-apps/c7"] ?? readClock().adds?.["device-apps/c7"]; // a save takes adds into declined
   assert.deepEqual([d.pr, d.head, d.reason], ["https://github.com/o/r/pull/32", H3, "not before the release"]); assert.ok(d.at);
   assert.equal((await fresh()).tasks[0].working.find((c) => c.id === "c7").line, "Declined: not before the release, waiting on the card", "after a restart");
   const H4 = "e".repeat(40);
@@ -426,7 +428,7 @@ test("a Decline the desk added to the clock file is taken in by the server, and 
 });
 
 test("Land and Decline on one card never run at once, and a long reason is cut at 4000 characters", async () => {
-  const clear = () => { const f = readClock(); delete f.declined["device-apps/c7"]; writeFileSync(clockFile(), JSON.stringify(f)); };
+  const clear = () => { const f = readClock(); delete f.declined?.["device-apps/c7"]; delete f.adds?.["device-apps/c7"]; writeFileSync(clockFile(), JSON.stringify(f)); };
   const on = async (fn) => {
     const s1 = await quiet(), b = `http://127.0.0.1:${s1.address().port}`, h = { "content-type": "application/json", origin: `http://127.0.0.1:${s1.address().port}` };
     try {
@@ -445,4 +447,43 @@ test("Land and Decline on one card never run at once, and a long reason is cut a
     const r = await Promise.all([go({ task: "device-apps", card: "c7", action: "decline", text: "wait" }), go({ task: "device-apps", card: "c7", action: "land" })]);
     assert.equal(r.filter((x) => x.status === 409).length, 1, r.map((x) => x.status).join(" "));
   });
+});
+
+// re-review fixes: a Decline during a pass, the heartbeat, the lock
+test("a phone Decline that lands while a pass runs is kept", async () => {
+  rmSync(clockFile(), { force: true }); writeFileSync(join(dir, "leadbusy"), ""); writeFileSync(join(dir, "slowsend"), "");
+  const s1 = await quiet(), b = `http://127.0.0.1:${s1.address().port}`, h = { "content-type": "application/json", origin: `http://127.0.0.1:${s1.address().port}` };
+  try {
+    await s1.watch();
+    rmSync(join(dir, "leadbusy"));
+    const p = s1.watch(); // wakes the lead, slowly
+    await new Promise((r) => setTimeout(r, 300));
+    const ck = (await fetch(b + "/api/login", { method: "POST", headers: h, body: JSON.stringify({ pass: "open sesame" }) })).headers.get("set-cookie").split(";")[0];
+    const r = await fetch(b + "/api/land", { method: "POST", headers: { ...h, cookie: ck }, body: JSON.stringify({ task: "device-apps", card: "c7", action: "decline", text: "mid pass" }) });
+    assert.equal(r.status, 200);
+    await p; await s1.watch();
+    assert.equal(readClock().declined["device-apps/c7"]?.reason, "mid pass");
+  } finally { s1.close(); rmSync(join(dir, "slowsend"), { force: true }); rmSync(join(dir, "leadbusy"), { force: true }); }
+});
+
+test("a pass writes the clock file's time when it starts, so a long pass never looks like a stopped server", async () => {
+  const f = readClock(); f.at = "2000-01-01T00:00:00.000Z"; writeFileSync(clockFile(), JSON.stringify(f)); writeFileSync(join(dir, "slowls"), "");
+  const s1 = await quiet();
+  try {
+    await new Promise((r) => setTimeout(r, 400));
+    assert.ok(readClock().at > "2000-01-01T00:00:00.000Z", readClock().at);
+    await s1.watch();
+  } finally { s1.close(); rmSync(join(dir, "slowls"), { force: true }); }
+});
+
+test("a held lock is waited for, not taken, until it is 10 seconds old", async () => {
+  rmSync(clockFile(), { force: true }); mkdirSync(`${clockFile()}.lock`);
+  const s1 = await quiet();
+  try {
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal(existsSync(clockFile()), false, "nothing written under someone else's lock");
+    rmSync(`${clockFile()}.lock`, { recursive: true });
+    await s1.watch();
+    assert.equal(existsSync(clockFile()), true);
+  } finally { s1.close(); rmSync(`${clockFile()}.lock`, { recursive: true, force: true }); }
 });

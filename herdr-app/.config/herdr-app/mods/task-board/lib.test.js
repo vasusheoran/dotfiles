@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, wakeLine, COLUMNS, checksState, landWho, waitLine, boardClock, landCard, prRef, taskEpic, STUCK_MS, declineArgs, CI_MS, clockStale, wakeBackoff, deskPrs } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, wakeLine, COLUMNS, checksState, landWho, waitLine, boardClock, landCard, prRef, taskEpic, STUCK_MS, declineArgs, CI_MS, clockStale, wakeBackoff, deskPrs, takeTold, fileAddArgs } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -1089,4 +1089,50 @@ test("the desk reads only the PRs the clock file does not have fresh, never for 
   assert.equal(deskPrs(tasks, own, file, true, 0).prs[u(1)], "MERGED", "the desk's newer MERGED wins");
   assert.equal(deskPrs(tasks, {}, file, false, 0).prs[u(1)], undefined, "a stale file's facts are not used");
   assert.equal(deskPrs(tasks, {}, file, true, 0).prs[u(1)].checks, "green");
+});
+
+// re-review fixes: the desk keeps who may land from the file, old entries carry over, no wake for a card waiting on the owner
+test("while the server is down the desk keeps who may land from the clock file for the same PR and head", () => {
+  const u = "https://github.com/o/r/pull/1", tasks = [{ cards: [{ state: "started", pr: u }] }];
+  const own = { [u]: { state: "OPEN", at: 0, f: { state: "OPEN", head: H, checks: "green", done: 1, total: 1 } } };
+  assert.equal(deskPrs(tasks, own, { prs: { [u]: OPEN({ who: "owner" }) } }, false, 0).prs[u].who, "owner");
+  assert.equal(deskPrs(tasks, own, { prs: { [u]: OPEN({ who: "owner", head: H2 }) } }, false, 0).prs[u].who, undefined, "another head: not known");
+});
+
+test("a green wait stays green when who may land is not known, so its clock and mark stay", () => {
+  const t = { id: "t", lead: { terminal: "t-lead" }, cards: [prCard({ id: "c1" })] }, terms = { "t-lead": live("idle"), "t-9": live("idle") }, pr = prCard().pr;
+  const e = { why: "green", pr, head: H, since: "2026-12-04T09:00:00Z", told: "2026-12-04T09:00:00Z", said: { [`green@${H}`]: "2026-12-04T09:00:00Z" } };
+  const r = boardClock({ tasks: [t], terms, prs: { [pr]: OPEN({ who: undefined }) }, prev: { "t/c1": e }, at: "2026-12-04T10:00:00Z" });
+  assert.deepEqual([r.clock["t/c1"], r.wake], [e, []]);
+});
+
+test("an entry written before the clock kept PRs and heads carries over: same since and told, no new wake, PR and head filled in", () => {
+  const t = { id: "t", lead: { terminal: "t-lead" }, cards: [prCard({ id: "c1" })] }, terms = { "t-lead": live("idle"), "t-9": live("idle") }, pr = prCard().pr;
+  const r = boardClock({ tasks: [t], terms, prs: { [pr]: OPEN() }, prev: { "t/c1": { why: "green", since: "2026-12-03T00:00:00Z", told: "2026-12-03T00:00:00Z" } }, at: "2026-12-04T00:00:00Z" });
+  assert.deepEqual(r.wake, []);
+  assert.deepEqual(r.clock["t/c1"], { why: "green", pr, head: H, since: "2026-12-03T00:00:00Z", told: "2026-12-03T00:00:00Z", said: { [`green@${H}`]: "2026-12-03T00:00:00Z" } });
+});
+
+test("a card at a prompt or a gate is the owner's: its untold wait wakes nobody", () => {
+  const pr = prCard().pr, prev = { "t/c1": { why: "green", pr, head: H, since: "2026-12-04T00:00:00Z", told: null, said: {} } };
+  const t = (o) => ({ id: "t", lead: { terminal: "t-lead" }, cards: [prCard({ id: "c1", ...o })] });
+  assert.deepEqual(boardClock({ tasks: [t()], terms: { "t-lead": live("idle"), "t-9": live("blocked") }, prs: { [pr]: OPEN() }, prev, at: "2026-12-04T00:01:00Z" }).wake, []);
+  assert.deepEqual(boardClock({ tasks: [t({ gate: { kind: "publish", text: "x", at: "a" } })], terms: { "t-lead": live("idle"), "t-9": live("idle") }, prs: { [pr]: OPEN() }, prev, at: "2026-12-04T00:01:00Z" }).wake, []);
+});
+
+test("what the desk told while the server was down is taken into the server's clock, so the lead is not told again", () => {
+  const pr = prCard().pr, base = { why: "green", pr, head: H, since: "2026-12-04T09:00:00Z", told: null, said: {} };
+  const desk = { "t/c1": { ...base, told: "2026-12-04T09:05:00Z", said: { [`green@${H}`]: "2026-12-04T09:05:00Z" } }, "t/c2": { why: "stalled", pr: null, head: null, since: "x", told: "y", said: { "stalled@null": "y" } } };
+  const clock = { "t/c1": base, "t/c3": { why: "failed", pr, head: H2, since: "z", told: null, said: {} } };
+  assert.deepEqual(takeTold(clock, desk), { "t/c1": desk["t/c1"], "t/c2": desk["t/c2"], "t/c3": clock["t/c3"] });
+  assert.deepEqual(takeTold({ "t/c1": { ...base, why: "failed" } }, desk)["t/c1"].told, null, "a mark for another wait does not count");
+});
+
+test("the desk adds its told entries to the clock file under the same lock", async () => {
+  const { mkdtempSync, writeFileSync, readFileSync } = await import("node:fs"), { execFile } = await import("node:child_process");
+  const { join } = await import("node:path"), f = join(mkdtempSync(join((await import("node:os")).tmpdir(), "tld-")), ".waiting.json");
+  writeFileSync(f, JSON.stringify({ at: "x", toldAdds: { "t/c9": { why: "stalled" } } }));
+  const [cmd, args] = fileAddArgs(f, "toldAdds", { "t/c1": { why: "green", told: "y" } });
+  await new Promise((res) => execFile(cmd, args, res));
+  assert.deepEqual(JSON.parse(readFileSync(f, "utf8")).toldAdds, { "t/c9": { why: "stalled" }, "t/c1": { why: "green", told: "y" } });
 });

@@ -12,7 +12,7 @@ import { pipeline } from "node:stream";
 import { actArgs, cardOf, safeFile, hashPass, checkPass, Sessions, originOk, peerOk, clientAddr, safeHref } from "./guard.js";
 import { columns, gateLinks, gateCommands, headline, lastAnswer, leadState, lastActivity, whyText, fullText, logPath,
   nextLeads, stuckEpics, epicSubs, EPICS_QUERY, landView, land, leadOverview, bodyParts, askKind, landFor, answerParts,
-  checksState, landWho, hookInput, hookVerdict, prRef, boardClock, waitLine, landCard, markTold, wakeBackoff } from "../lib.js";
+  checksState, landWho, hookInput, hookVerdict, prRef, boardClock, waitLine, landCard, markTold, wakeBackoff, takeTold } from "../lib.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const TYPES = { ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -60,9 +60,13 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
     }));
     return { asks, views };
   };
+  // the data itself, never the cache: a Land clears the cache while a read is out
+  const landData = async () => {
+    if (!landCache || Date.now() - landCache.at > LAND_MS) { const data = await readLand(); landCache = { at: Date.now(), data }; return data; }
+    return landCache.data;
+  };
   const landList = async () => {
-    if (!landCache || Date.now() - landCache.at > LAND_MS) landCache = { at: Date.now(), data: await readLand() };
-    const { asks, views } = landCache.data;
+    const { asks, views } = await landData();
     return asks.map((a) => landView(a, views)).filter((v) => !v.settled);
   };
 
@@ -81,18 +85,24 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
   const lock = async () => {
     for (let i = 0; ; i++) {
       try { mkdirSync(LOCK); return; } catch {}
-      try { if (i >= 20 || Date.now() - statSync(LOCK).mtimeMs > 10_000) { rmSync(LOCK, { recursive: true, force: true }); continue; } } catch {}
+      try { if (i >= 200 || Date.now() - statSync(LOCK).mtimeMs > 10_000) { rmSync(LOCK, { recursive: true, force: true }); continue; } } catch {}
       await new Promise((r) => setTimeout(r, 50));
     }
   };
-  const save = async (at) => {
+  // read, change and write the file under its lock
+  const edit = async (fn) => {
     mkdirSync(dirname(WAIT_FILE), { recursive: true });
     await lock();
-    try {
-      Object.assign(declined, readFile().adds ?? {});
-      writeFileSync(`${WAIT_FILE}.tmp`, JSON.stringify({ at, prs: facts, clock, cols: prevCols, declined })); renameSync(`${WAIT_FILE}.tmp`, WAIT_FILE);
-    } finally { rmSync(LOCK, { recursive: true, force: true }); }
+    try { const f = fn(readFile()); writeFileSync(`${WAIT_FILE}.tmp`, JSON.stringify(f)); renameSync(`${WAIT_FILE}.tmp`, WAIT_FILE); }
+    finally { rmSync(LOCK, { recursive: true, force: true }); }
   };
+  // a save takes in what was added meanwhile: Declines (adds) and what the desk told while this server was down (toldAdds)
+  const save = (at) => edit((f) => {
+    Object.assign(declined, f.adds ?? {}); clock = takeTold(clock, f.toldAdds);
+    return { at, prs: facts, clock, cols: prevCols, declined };
+  });
+  // the time a pass starts, so a long pass never reads as a stopped server to the desk
+  const stamp = () => edit((f) => ({ ...f, at: new Date().toISOString() }));
   const prFacts = async (url) => {
     if (prRead[url] && Date.now() - prRead[url].at < PR_MS) return prRead[url].f;
     const r = await run("gh", ["pr", "view", url, "--json", "state,headRefOid,statusCheckRollup"], env);
@@ -111,13 +121,14 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
     }
     prRead[url] = { at: Date.now(), f }; return f;
   };
-  const openAsks = async () => { await landList(); return landCache.data.asks; };
+  const openAsks = async () => (await landData()).asks;
   const pass = async () => {
+    await stamp();
     const [ts, tm, asks] = await Promise.all([tasks(), terms(), openAsks()]), got = {};
     const urls = [...new Set(ts.flatMap((t) => t.cards.filter((c) => /^https:\/\/github\.com\//.test(c.pr ?? "") && c.state !== "done" && c.state !== "parked").map((c) => c.pr)))];
     await Promise.all(urls.map(async (u) => { const f = await prFacts(u); if (f) got[u] = f; }));
     const at = new Date().toISOString();
-    Object.assign(declined, readFile().adds ?? {});
+    Object.assign(declined, readFile().adds ?? {}); clock = takeTold(clock, readFile().toldAdds);
     const r = boardClock({ tasks: ts, terms: tm, prs: got, prev: clock, prevCols, declined, asks, at });
     for (const w of r.wake) {
       // a wake that failed waits out its backoff (30s, 2m, 10m, then 30m) instead of trying every pass
@@ -137,7 +148,7 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
 
   async function state() {
     await first;
-    const [ts, tm] = await Promise.all([tasks(), terms()]), asks = await landList(), raw = landCache.data.asks, now = Date.now();
+    const [ts, tm] = await Promise.all([tasks(), terms()]), asks = await landList(), raw = await openAsks(), now = Date.now();
     return { at: now, land: { running: landing, last: landLast, asks },
       tasks: await Promise.all(ts.map(async (t) => {
       const g = columns(t, { terms: tm, prs: facts, waits: clock, declined, asks: raw, now });
@@ -233,7 +244,8 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
             if (b.action === "decline") {
               const out = await landCard(t, c, facts[c.pr], { ...opts, hold: text });
               // the card now waits on its session to act on the reason, until its PR gets a new head
-              if (out.ok) { const at = new Date().toISOString(); declined[id] = { pr: c.pr, head: facts[c.pr].head, reason: text, at }; await save(at); }
+              // through the file's adds, like the desk's: a pass running now overwrites its own copy of the Declines, not the file
+              if (out.ok) { const d = { pr: c.pr, head: facts[c.pr].head, reason: text, at: new Date().toISOString() }; declined[id] = d; await edit((f) => ({ ...f, adds: { ...f.adds, [id]: d } })); }
               return send(res, out.ok ? 200 : 409, out.ok ? { ok: true, msg: out.msg } : { error: out.msg });
             }
             bg = true; landLast = null; landCache = null;

@@ -119,16 +119,22 @@ export function boardClock({ tasks, terms = {}, prs = {}, prev = {}, prevCols = 
   }
   for (const t of tasks) for (const c of Object.values(columns(t, { terms, prs, declined: kept, asks })).flat()) {
     if (c.id === "lead") continue;
-    const k = `${t.id}/${c.id}`, e = prev[k], pr = c.pr ?? null, head = (c.pr && prs[c.pr]?.head) || null, same = e && e.pr === pr && e.head === head;
+    const k = `${t.id}/${c.id}`, pr = c.pr ?? null, head = (c.pr && prs[c.pr]?.head) || null, f = c.pr ? prs[c.pr] : undefined;
+    // an entry written before entries kept a PR and head is this card's: it keeps its since and told, and gets them now
+    const old = prev[k], e = old && !("pr" in old) ? { ...old, pr, head, said: old.said ?? (old.told ? { [`${old.why}@${head}`]: old.told } : {}) } : old;
+    const same = e && e.pr === pr && e.head === head;
     cols[k] = c.col;
     if (c.col === "lead" || c.col === "ci") {
+      // green checks with nobody known to land them (the desk, while the server is down) leave a green wait as it is
+      const why = c.why === "unknown" && same && e.why === "green" && f?.checks === "green" && !f.who ? "green" : c.why;
       const said = same ? e.said ?? {} : {};
-      clock[k] = same && e.why === c.why ? e : { why: c.why, pr, head, since: at, told: said[`${c.why}@${head}`] ?? null, said };
+      clock[k] = same && e.why === why ? e : { why, pr, head, since: at, told: said[`${why}@${head}`] ?? null, said };
     } else if ((c.col === "working" || (c.col === "needs" && !c.gate)) && same && e.why !== "done") clock[k] = e;
     else if (c.col === "done" && (e?.why === "done" || (prevCols && k in prevCols && prevCols[k] !== "done")))
       clock[k] = e?.why === "done" ? e : { why: "done", pr, head, since: at, told: null, said: {} };
   }
-  const due = (e) => !e.told && (e.why !== "ci" || Date.parse(at) - Date.parse(e.since) >= CI_MS) && cols[e.k] !== "working";
+  // a card that works, waits at a prompt or holds a gate wakes nobody now
+  const due = (e) => !e.told && (e.why !== "ci" || Date.parse(at) - Date.parse(e.since) >= CI_MS) && !["working", "needs"].includes(cols[e.k]);
   for (const t of tasks) {
     const keys = Object.keys(clock).filter((k) => k.startsWith(`${t.id}/`) && due({ ...clock[k], k }));
     if (!keys.length || !leadCanTake(terms[t.lead?.terminal])) continue;
@@ -136,6 +142,18 @@ export function boardClock({ tasks, terms = {}, prs = {}, prev = {}, prevCols = 
     wake.push({ task: t.id, keys, text: `Board: ${keys.map(line).join(" ")}` });
   }
   return { clock, cols, wake, declined: kept };
+}
+
+// what the desk told while the server was down, taken into the server's clock: an entry it lacks, or the told and marks of the
+// same wait on the same PR and head
+export function takeTold(clock, desk) {
+  const out = { ...clock };
+  for (const [k, d] of Object.entries(desk ?? {})) {
+    const e = out[k];
+    if (!e) out[k] = d;
+    else if (e.why === d.why && e.pr === d.pr && e.head === d.head) out[k] = { ...e, told: e.told ?? d.told, said: { ...d.said, ...e.said } };
+  }
+  return out;
 }
 
 // mark the lead told of these entries' waits at `at`
@@ -154,18 +172,21 @@ export function deskPrs(tasks, own, file, fresh, now = Date.now()) {
   const facts = fresh ? file?.prs ?? {} : {}, prs = {};
   for (const u of new Set([...Object.keys(own), ...Object.keys(facts)])) {
     const s = own[u]?.state;
-    prs[u] = s && s !== "OPEN" ? s : facts[u] ?? own[u]?.f ?? s;
+    // the desk's own read does not ask the landing hook: who may land stays what the file last said for this PR and head
+    const mine = own[u]?.f, known = file?.prs?.[u];
+    prs[u] = s && s !== "OPEN" ? s : facts[u] ?? (mine && known?.who && known.head === mine.head ? { ...mine, who: known.who } : mine) ?? s;
   }
   return { read: urls.filter((u) => !facts[u] && now - (own[u]?.at ?? -Infinity) >= 60_000), prs };
 }
 
-// the command that adds one Decline to the clock file for the web server to take in, under the file's lock (a directory next to
-// it, which the server holds while it reads, merges and writes); the desk has no file access of its own
-const DECLINE_SH = `i=0; while ! mkdir "$1.lock" 2>/dev/null; do i=$((i+1)); [ $i -ge 50 ] && { echo "the clock file stays locked" >&2; exit 1; }; sleep 0.1; done
+// the command that adds entries to one field of the clock file (adds: Declines; toldAdds: what the desk told), for the web server
+// to take in, under the file's lock (a directory next to it, which the server holds while it reads, merges and writes)
+const ADD_SH = `i=0; while ! mkdir "$1.lock" 2>/dev/null; do i=$((i+1)); [ $i -ge 50 ] && { echo "the clock file stays locked" >&2; exit 1; }; sleep 0.1; done
 trap 'rmdir "$1.lock"' EXIT
 [ -f "$1" ] || echo "{}" > "$1"
-jq --arg k "$2" --argjson d "$3" '.adds[$k] = $d' "$1" > "$1.d$$" && mv "$1.d$$" "$1"`;
-export const declineArgs = (file, key, d) => ["sh", ["-c", DECLINE_SH, "sh", file, key, JSON.stringify(d)]];
+jq --arg f "$2" --argjson d "$3" '.[$f] = ((.[$f] // {}) + $d)' "$1" > "$1.d$$" && mv "$1.d$$" "$1"`;
+export const fileAddArgs = (file, field, obj) => ["sh", ["-c", ADD_SH, "sh", file, field, JSON.stringify(obj)]];
+export const declineArgs = (file, key, d) => fileAddArgs(file, "adds", { [key]: d });
 
 // a waiting card's line: what runs, or who it waits on and when they were told
 const mins = (iso, now) => Math.floor((now - Date.parse(iso)) / 60000);
