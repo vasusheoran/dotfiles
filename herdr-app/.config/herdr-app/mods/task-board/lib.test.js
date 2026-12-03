@@ -720,3 +720,16 @@ test("clicking the board brings back the last selected card, or the lead when th
   assert.equal(clickSel("c9", ids), "@lead", "a card that left the board");
   assert.equal(clickSel(null, ids), "@lead", "nothing selected before");
 });
+
+test("after a restart the board rebuilds a task from its file alone: no terminals, PR states from gh", () => {
+  const task = { id: "t", line: "x", lead: { terminal: "t-1", session: "s0", gate: null }, cards: [
+    { id: "c1", state: "started", terminal: "t-2", session: "s1" },
+    { id: "c2", state: "started", terminal: "t-3", session: "s2", pr: "pr/2" },
+    { id: "c3", state: "started", terminal: "t-4", session: "s3", pr: "pr/3" },
+    { id: "c4", state: "queued" },
+    { id: "c5", state: "done", terminal: "t-5", session: "s5" },
+    { id: "c6", state: "started", terminal: "t-6", session: "s6", gate: { kind: "question", text: "q?", at: "a" } }] };
+  const g = columns(task, { terms: {}, prs: { "pr/2": "OPEN", "pr/3": "MERGED" } });
+  const at = Object.fromEntries(Object.entries(g).flatMap(([k, v]) => v.map((c) => [c.id, `${k}/${c.col}`])));
+  assert.deepEqual(at, { c1: "working/stalled", c2: "review/review", c3: "done/done", c4: "queued/queued", c5: "done/done", c6: "needs/needs" });
+});
