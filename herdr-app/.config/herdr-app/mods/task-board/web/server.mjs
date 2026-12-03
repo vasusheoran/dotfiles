@@ -187,7 +187,9 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
   });
   await new Promise((r) => srv.listen(port, host, r));
   // this server always runs, so it keeps the asks moving: an answer a busy terminal refused is sent again, ended asks archived
-  const tick = setInterval(() => run("work", ["ask", "tick"], env), tickMs); srv.on("close", () => clearInterval(tick));
+  // its failures go to this server's log, as each step's first error line
+  const tick = setInterval(async () => { const r = await run("work", ["ask", "tick"], env); if (r.code || r.stderr.trim()) console.error(`ask tick (exit ${r.code}): ${r.stderr.trim()}`); }, tickMs);
+  srv.on("close", () => clearInterval(tick));
   return srv;
 }
 
