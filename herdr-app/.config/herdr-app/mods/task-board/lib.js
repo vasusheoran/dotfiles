@@ -35,7 +35,8 @@ export function columns(task, { terms = {}, prs = {} } = {}) {
     const into = col === "stalled" ? "working" : col === "parked" ? "done" : col;
     g[into].push({ ...c, col });
   }
-  if (task.lead?.gate) g.needs.unshift({ id: "lead", title: "Lead", gate: task.lead.gate, terminal: task.lead.terminal, col: "needs" });
+  // an ask's answer is titled by what the owner typed (kuchbhi#1452)
+  if (task.lead?.gate) g.needs.unshift({ id: "lead", title: task.kind === "ask" ? task.line : "Lead", gate: task.lead.gate, terminal: task.lead.terminal, col: "needs" });
   g.needs.sort((a, b) => URGENCY.indexOf(a.col) - URGENCY.indexOf(b.col));
   return g;
 }
@@ -345,9 +346,20 @@ export const landGates = (tasks) => tasks.flatMap((t) => (t.cards ?? []).filter(
 export function askKind(c) {
   if (c.col !== "needs") return null;
   if (!c.gate) return "command";
+  if (c.gate.kind === "answer") return "answer";
   return LAND_KINDS.includes(c.gate.kind) ? "land" : c.gate.kind === "question" ? "question" : "approve";
 }
-export const KIND_LABEL = { land: "⇡ Land", command: "⌘ Command", question: "? Question", approve: "✓ Approve" };
+export const KIND_LABEL = { answer: "💬 Answer", land: "⇡ Land", command: "⌘ Command", question: "? Question", approve: "✓ Approve" };
+
+// an ask's answer gate (kuchbhi#1452): the answer, then a "Recommend:" route, then "Details:" evidence
+export function answerParts(text) {
+  const s = String(text ?? "").trim(), d = s.search(/(^|\s)Details:/), body = d < 0 ? s : s.slice(0, d), r = body.search(/(^|\s)Recommend:/);
+  return { answer: (r < 0 ? body : body.slice(0, r)).trim(), recommend: r < 0 ? null : body.slice(r).replace(/^\s*Recommend:\s*/, "").trim(),
+    details: d < 0 ? "" : s.slice(d).replace(/^\s*Details:\s*/, "").trim() };
+}
+
+// an ask whose answer has waited a day with no follow-up: the board closes it, and its answer stays in the archive
+export const askExpired = (t, now) => t?.kind === "ask" && t.lead?.gate?.kind === "answer" && now - Date.parse(String(t.lead.gate.at).split("#")[0]) > 86_400_000;
 
 // the landing asks that show in a task's Needs you: those whose epic the task's line names
 export const landFor = (line, asks) => asks.filter((a) => hasKey(String(line ?? ""), a.epic));

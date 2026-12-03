@@ -23,7 +23,7 @@ main{padding:10px 12px 20px;display:flex;flex-direction:column;gap:10px}
 .sec{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);margin:8px 4px 0}
 .card{display:block;background:var(--pane);border:1px solid var(--line);border-radius:14px;padding:12px 14px;width:100%;text-align:left;color:var(--fg);font:inherit}
 .card.need{border-color:var(--accent)}.kind{display:inline-block;font-size:11px;font-weight:600;padding:1px 6px;border:1px solid;border-radius:5px;margin-bottom:6px}
-.kind.land{color:var(--ok)}.kind.command{color:var(--bad)}.kind.question{color:var(--accent)}.kind.approve{color:var(--dim)}.card.land{border-color:var(--ok)}.sec.land{color:var(--ok)}
+.kind.answer{color:#b58cf0}.kind.land{color:var(--ok)}.rec{color:var(--accent)}.kind.command{color:var(--bad)}.kind.question{color:var(--accent)}.kind.approve{color:var(--dim)}.card.land{border-color:var(--ok)}.sec.land{color:var(--ok)}
 .prs{margin-top:10px;display:flex;flex-direction:column;gap:8px}.pr{display:flex;flex-direction:column;align-items:flex-start;gap:4px}.pr .meta{margin:0 2px}
 .st{font-size:12px;font-weight:600;color:var(--warn)}.st.ready,.st.landed{color:var(--ok)}.st.red,.st.closed,.st.failed{color:var(--bad)}
 .btn.go{background:var(--ok);color:#111;font-weight:600}
@@ -115,11 +115,11 @@ function header(t) {
   return `<header><div class="hrow"><div class="htitle">${esc(t?.line ?? "Tasks")}</div>
       <span class="stamp${age != null && age > 30 ? " stale" : ""}">${age == null ? "" : age < 5 ? "now" : age < 120 ? age + "s ago" : Math.round(age / 60) + "m ago"}</span>
       <button class="lk" data-refresh>Refresh</button></div>
-    ${t ? `<div class="goal">${esc(goal)}</div>` : ""}<div class="chips">${chips}<button class="chip${S.view === "new" ? " on" : ""}" data-nav="new">+ New</button></div></header>`;
+    ${t && t.kind !== "ask" ? `<div class="goal">${esc(goal)}</div>` : ""}<div class="chips">${chips}<button class="chip${S.view === "new" ? " on" : ""}" data-nav="new">+ New</button></div></header>`;
 }
 
 // what a Needs-you card asks of the owner (kuchbhi#1451)
-const KINDS = { land: "⇡ Land", command: "⌘ Command", question: "? Question", approve: "✓ Approve" };
+const KINDS = { answer: "💬 Answer", land: "⇡ Land", command: "⌘ Command", question: "? Question", approve: "✓ Approve" };
 const COMMAND = "Waiting at a prompt in its terminal, often a command to approve. Answer it on the Mac.";
 const kindBadge = (kind, extra = "") => (KINDS[kind] ? `<div><span class="kind ${kind}">${KINDS[kind]}${esc(extra)}</span></div>` : "");
 
@@ -127,7 +127,8 @@ function cardRow(c, need) {
   const meta = [c.id === "lead" ? null : c.id, c.issue, c.col === "stalled" ? "quiet" : null, c.lastAnswer].filter(Boolean).join(" · ");
   return `<button class="card${need ? " need" : ""}" data-card="${esc(c.id)}">${need ? kindBadge(c.kind) : ""}<div class="ttl">${esc(c.title)}</div>
     ${meta ? `<div class="meta">${esc(meta)}</div>` : ""}
-    ${c.gate ? `<div class="q">${esc(c.gate.kind)}: ${esc(c.gate.headline)}</div>` : c.kind === "command" ? `<div class="q">${COMMAND}</div>` : c.now ? `<div class="now">Now · ${esc(c.now)}</div>` : ""}</button>`;
+    ${c.gate?.parts ? `<div class="q">${esc(c.gate.parts.answer)}</div>${c.gate.parts.recommend ? `<div class="q rec">Recommend: ${esc(c.gate.parts.recommend)}</div>` : ""}`
+      : c.gate ? `<div class="q">${esc(c.gate.kind)}: ${esc(c.gate.headline)}</div>` : c.kind === "command" ? `<div class="q">${COMMAND}</div>` : c.now ? `<div class="now">Now · ${esc(c.now)}</div>` : ""}</button>`;
 }
 
 // Ready to land (kuchbhi#1435), across all tasks: the owner's landing asks, then cards whose gate lands a PR
@@ -186,18 +187,20 @@ function findIn(name) {
 }
 
 function detail(t, c) {
-  const g = c.gate, q = g?.kind === "question";
+  const g = c.gate, q = g?.kind === "question", ans = g?.parts;
   const links = (g?.links ?? []).map((l) => `<a class="lk" href="${esc(l.href)}" target="_blank" rel="noopener">${/\.(mp4|mov|webm)$/i.test(l.href) ? "▶" : "↗"} ${esc(l.label)}</a>`).join("");
   const cmds = (g?.commands ?? []).map((x) => `<div class="cmd"><code>${esc(x)}</code><button class="lk" data-copy="${esc(x)}">Copy</button></div>`).join("");
-  const hint = g ? (q ? "Your answer" : "A note for Approve, a reason for Decline, or a question") : "Tell this session something";
+  const hint = ans ? "Ask more or redirect" : g ? (q ? "Your answer" : "A note for Approve, a reason for Decline, or a question") : "Tell this session something";
   return `<main><button class="back" data-back>‹ Board</button>
     <div class="card${g ? " need" : ""}"><div class="ttl">${esc(c.title)}</div><div class="meta">${esc([c.id === "lead" ? null : c.id, c.issue].filter(Boolean).join(" · "))}</div>
-      ${g ? `<div class="q msg">${esc(g.kind)}: ${esc(g.text)}</div>${links ? `<div class="links">${links}</div>` : ""}${cmds}` : c.kind === "command" ? `<div class="q msg">${COMMAND}</div>` : c.now ? `<div class="now">Now · ${esc(c.now)}</div>` : ""}
+      ${ans ? `<div class="q msg">${esc(ans.answer)}</div>${ans.recommend ? `<div class="q msg rec">Recommend: ${esc(ans.recommend)}</div>` : ""}${ans.details ? `<details style="margin-top:8px"><summary class="meta">Details</summary><div class="meta msg">${esc(ans.details)}</div></details>` : ""}${links ? `<div class="links">${links}</div>` : ""}${cmds}`
+        : g ? `<div class="q msg">${esc(g.kind)}: ${esc(g.text)}</div>${links ? `<div class="links">${links}</div>` : ""}${cmds}` : c.kind === "command" ? `<div class="q msg">${COMMAND}</div>` : c.now ? `<div class="now">Now · ${esc(c.now)}</div>` : ""}
       ${c.note ? `<div class="meta msg" style="margin-top:8px">${esc(c.note)}</div>` : ""}
       ${c.pr ? `<div class="links"><a class="lk" href="${esc(c.pr)}" target="_blank" rel="noopener">↗ PR</a></div>` : ""}</div>
     ${c.lastAnswer ? `<div class="card"><div class="meta">Before this</div><div class="msg" style="margin-top:4px">${esc(c.lastAnswer)}</div></div>` : ""}
     <textarea id="box" placeholder="${hint}"></textarea>
-    ${g && !q ? `<div class="acts"><button class="btn" data-do="ask">Ask</button><button class="btn" data-do="decline">Decline</button><button class="btn pri" data-do="approve">Approve</button></div>`
+    ${ans ? `<div class="acts"><button class="btn" data-do="send">Send</button><button class="btn pri" data-do="approve">Proceed</button></div>`
+      : g && !q ? `<div class="acts"><button class="btn" data-do="ask">Ask</button><button class="btn" data-do="decline">Decline</button><button class="btn pri" data-do="approve">Approve</button></div>`
       : `<div class="acts"><button class="btn pri" data-do="${q ? "answer" : "send"}">${q ? "Answer" : "Send"}</button></div>`}
     <div class="acts">${g ? "" : `<button class="btn" data-do="status">Status</button>`}${c.terminal ? `<button class="btn" data-do="screen">Latest output</button>` : ""}</div>
     ${findIn(c.name)}</main>`;
@@ -266,9 +269,10 @@ function overview(t) {
 
 function newTask(t) {
   if (!t) return `<main><div class="empty">Start the first task on the Mac; the phone starts new ones in the same folder.</div></main>`;
-  return `<main><div class="sec">Start a task</div>
-    <textarea id="box" placeholder="One line: what should be led">${esc(S.draft)}</textarea>
-    <div class="acts"><button class="btn pri" data-new>Start</button></div>
+  return `<main><div class="sec">Ask or start something</div>
+    <textarea id="box" placeholder="A question or a piece of work, in one line">${esc(S.draft)}</textarea>
+    <div class="acts"><button class="btn pri" data-new>Send</button></div>
+    <div class="meta">It answers first, then recommends what to do.</div>
     <div class="meta">Starts in ${esc(t.cwd)}</div></main>`;
 }
 
@@ -325,7 +329,7 @@ document.addEventListener("click", (e) => {
   if ("ovStart" in d) return act({ action: "new", text: S.ov.o.line, cwd: t.cwd }, "Task started");
   if ("groom" in d) { S.draft = "groom the board"; S.view = "new"; return render(); }
   if (d.copy) return copy(d.copy);
-  if ("new" in d) return text ? act({ action: "new", text, cwd: t.cwd }, "Task started") : toast("Write one line first", true);
+  if ("new" in d) return text ? act({ action: "new", text, cwd: t.cwd, ask: true }, "Asked") : toast("Write one line first", true);
   if (d.lead) {
     if (d.lead === "status") return act({ action: "send", task: t.id, card: "lead", text: STATUS_ASK }, "Asked the lead for status", "stay");
     return text ? act({ action: "send", task: t.id, card: "lead", text }, "Sent to the lead", "stay") : toast("Write something first", true);
@@ -333,7 +337,7 @@ document.addEventListener("click", (e) => {
   if (!d.do || !c) return;
   if (d.do === "screen") { S.view = "screen"; S.screen = null; render(); return readScreen(); }
   if (d.do === "status") return act({ action: "send", task: t.id, card: c.id, text: STATUS_ASK }, "Asked for status", "stay");
-  if (d.do === "approve") return act({ action: "approve", task: t.id, card: c.id, at: c.gate.at, text }, c.gate.kind === "finish" ? "Approved: finish line agreed" : "Approved");
+  if (d.do === "approve") return act({ action: "approve", task: t.id, card: c.id, at: c.gate.at, text }, c.gate.kind === "finish" ? "Approved: finish line agreed" : c.gate.kind === "answer" ? "Proceeding" : "Approved");
   if (d.do === "decline") return text ? act({ action: "decline", task: t.id, card: c.id, at: c.gate.at, text }, "Declined") : toast("Write why in the box, then Decline", true);
   if (!text) return toast("Write something first", true);
   act({ action: d.do === "answer" ? "answer" : "send", task: t.id, card: c.id, text }, d.do === "answer" ? "Answered" : "Sent", d.do === "answer" ? "board" : "stay");

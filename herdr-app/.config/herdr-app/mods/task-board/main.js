@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, openOverlay, nextCommand, notify, theme, home } from "herdr";
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, landGates, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor } from "./lib.js";
+import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, landGates, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000, MCP_MS = 120_000, LAND_MS = 30_000;
@@ -34,7 +34,7 @@ export default class TaskBoard extends View {
       return;
     }
     this.tasks = []; this.sel = null; this.prs = {}; this.why = {}; this.prev = {}; this.pending = {}; this.flash = ""; this.reply = null; this.err = "";
-    this.newTask = InputState.new({ placeholder: "New task: one line, then ↵" });
+    this.newTask = InputState.new({ placeholder: "Ask or start something, then ↵" });
     this.newTask.on("submit", (_e, c) => this.start(c));
     try { this.parked = JSON.parse(localStorage.getItem(PARKED_KEY) ?? "null"); } catch { this.parked = null; }
     this.answer = InputState.new({ placeholder: "Type, then ↵" });
@@ -69,6 +69,9 @@ export default class TaskBoard extends View {
       if (this.parked && !parkedLive(this.parked, this.tasks, this.board?.items)) this.setParked(null); }
     catch { this.err = "work task ls: not JSON"; }
     if (!this.tasks.some((t) => t.id === this.sel) && !(this.closed ?? []).some((t) => t.id === this.sel)) this.pickTask(this.tasks[0]?.id ?? null);
+    for (const x of this.tasks.filter((x) => askExpired(x, Date.now()) && !this.expiring?.has(x.id))) {
+      (this.expiring ??= new Set()).add(x.id); task(["close", x.id]).finally(() => this.expiring.delete(x.id));
+    }
     this.keepLeads();
     this.tellWaiting();
     this.makeBoxes();
@@ -136,7 +139,7 @@ export default class TaskBoard extends View {
       // a replaced gate gets an empty box; a new kind gets a new box, for its own placeholder
       if (inputs[key] && old?.at !== x.gate.at) { if (old?.question === q) inputs[key].set_value(""); else delete inputs[key]; }
       if (inputs[key]) continue;
-      inputs[key] = InputState.new({ placeholder: q ? "Your answer, then ↵" : "Ask (↵), or a note for Approve / Decline" });
+      inputs[key] = InputState.new({ placeholder: q ? "Your answer, then ↵" : x.gate.kind === "answer" ? "Ask more or redirect, then ↵" : "Ask (↵), or a note for Approve / Decline" });
       inputs[key].on("submit", (_e, cx) => {
         const text = inputs[key].value().trim(), c = ctx[key]; if (!text) return;
         inputs[key].set_value("");
@@ -294,12 +297,14 @@ export default class TaskBoard extends View {
     }
   }
 
+  // the new-task box starts an ask that answers first (kuchbhi#1452); Start lead and Groom pass their line and start a lead
   start(cx, given) {
     const line = (given ?? this.newTask.value()).trim(); if (!line) return;
+    const ask = given === undefined ? ["--ask"] : [];
     const cwd = spaces().find((s) => s.active)?.folder ?? home();
     if (!given) this.newTask.set_value("");
     this.flash = `starting: ${line}`;
-    task(["new", "--cwd", cwd, line]).then((r) => { this.flash = r?.code === 0 ? `started ${String(r.stdout).trim()}` : `not started: ${String(r?.stderr ?? "").trim()}`; if (r?.code === 0) this.pickTask(String(r.stdout).trim()); this.poll(cx); });
+    task(["new", ...ask, "--cwd", cwd, line]).then((r) => { this.flash = r?.code === 0 ? `started ${String(r.stdout).trim()}` : `not started: ${String(r?.stderr ?? "").trim()}`; if (r?.code === 0) this.pickTask(String(r.stdout).trim()); this.poll(cx); });
     cx.notify();
   }
 
@@ -477,7 +482,7 @@ export default class TaskBoard extends View {
     const top = h_flex().w_full().gap(8).items_center()
       .child(div().id("lead:fold").text_size(11).text_color(t.working).cursor_pointer().flex_none()
         .on_click((_e, cx) => { cx.stop_propagation(); this.leadFolded = !folded; cx.notify(); }).child(folded ? "▸" : "▾"))
-      .child(mono(11, t.working, `Lead · ${leadState(lead)}`).flex_none())
+      .child(mono(11, t.working, `${tk.kind === "ask" ? "Ask" : "Lead"} · ${leadState(lead)}`).flex_none())
       .child(folded ? sans(11, t.muted, why).flex_1().min_w(0).truncate() : div().flex_1())
       .when(!!tk.lead?.session, (e) => e.child(this.btn(t, "lead:status", "Status", (cx) => { this.leadFolded = false; (this.asked ??= {})[`${tk.id}/lead`] = Date.now(); this.act(["send", tk.id, "lead", STATUS_ASK], "asked the lead for status", cx); })))
       .when(!!tk.lead?.terminal, (e) => e.child(this.btn(t, "lead:peek", "Peek", () => run("terminal.peek", { terminal: tk.lead.terminal }))));
@@ -574,10 +579,11 @@ export default class TaskBoard extends View {
     const replying = c.id !== "lead" && this.reply?.task === tk.id && this.reply?.card === c.id, open = !!this.expanded?.[key], links = gateLinks(g?.text), long = !!g && headline(g.text) !== g.text.trim();
     const acts = [];
     if (tk.state !== "open") return this.closedCard(t, tk, c, tag);
-    const kind = askKind(c);
+    const kind = askKind(c), ans = kind === "answer" ? answerParts(g.text) : null, more = ans ? !!ans.details : long;
     if (c.terminal) acts.push(this.btn(t, `${key}:peek`, "Peek", () => run("terminal.peek", { terminal: c.terminal }), kind === "command"));
     if (c.col === "queued") acts.push(this.btn(t, `${key}:start`, "Start now", (cx) => this.act(["card", "start", tk.id, c.id], `started ${c.id}`, cx)));
-    if (g && !q) { acts.push(this.btn(t, `${key}:ok`, "Approve", (cx) => this.decide(key, "approve", tk, c, g, cx), true));
+    if (kind === "answer") acts.push(this.btn(t, `${key}:ok`, "Proceed", (cx) => this.decide(key, "approve", tk, c, g, cx), true));
+    else if (g && !q) { acts.push(this.btn(t, `${key}:ok`, "Approve", (cx) => this.decide(key, "approve", tk, c, g, cx), true));
       acts.push(this.btn(t, `${key}:no`, "Decline", (cx) => this.decide(key, "decline", tk, c, g, cx))); }
     if (c.session && !g) acts.push(this.btn(t, `${key}:status`, "Status", (cx) => { (this.asked ??= {})[key] = Date.now(); this.act(["send", tk.id, c.id, STATUS_ASK], `asked ${c.id} for status`, cx); }));
     if (c.session && !g) acts.push(this.btn(t, `${key}:tell`, "Tell", () => { this.reply = { task: tk.id, card: c.id, question: false }; this.answer.focus(); }));
@@ -589,8 +595,11 @@ export default class TaskBoard extends View {
       .when(kind === "command", (e) => e.child(sans(12, t.foreground, "Waiting at a prompt in its terminal, often a command to approve. Peek to answer it.").w_full()))
       .child(h_flex().w_full().gap(6).child(mono(10, t.dim, tag).flex_1().min_w(0).truncate()).when(c.col === "working", (e) => e.child(mono(10, t.dim, ago(c.created, Date.now())).flex_none())))
       .when(!!g && !!lastAnswer(c), (e) => e.child(sans(11, t.dim, lastAnswer(c)).w_full().truncate()))
-      .when(!!g, (e) => e.child(sans(12, t.foreground, `${g.kind}: ${open ? g.text : headline(g.text)}`).w_full()))
-      .children((g ? gateCommands(g.text) : []).map((cmd, i) => h_flex().id(`${key}:cmd${i}`).w_full().gap(4).items_center().p(4).rounded(5).bg(t.background)
+      .when(!!g && kind !== "answer", (e) => e.child(sans(12, t.foreground, `${g.kind}: ${open ? g.text : headline(g.text)}`).w_full()))
+      .when(!!ans, (e) => e.child(sans(12, t.foreground, ans.answer).w_full())
+        .when(!!ans.recommend, (e) => e.child(sans(12, t.accent, `Recommend: ${ans.recommend}`).w_full()))
+        .when(open && !!ans.details, (e) => e.child(sans(11, t.muted, ans.details).w_full())))
+      .children((g && (kind !== "answer" || open) ? gateCommands(g.text) : []).map((cmd, i) => h_flex().id(`${key}:cmd${i}`).w_full().gap(4).items_center().p(4).rounded(5).bg(t.background)
         .child(mono(10, t.foreground, cmd).flex_1().min_w(0).truncate())
         .child(this.btn(t, `${key}:copy${i}`, "Copy", () => { exec("sh", ["-c", 'printf %s "$1" | pbcopy', "sh", cmd]); this.flash = "command copied"; }))
         .child(this.btn(t, `${key}:run${i}`, "Run it", (cx) => q
@@ -598,7 +607,7 @@ export default class TaskBoard extends View {
           : this.act(["approve", tk.id, c.id, "--at", g.at, `Run it yourself: ${cmd}`], `${c.id} will run it`, cx)))))
       .when(links.length > 0, (e) => e.child(h_flex().w_full().flex_wrap().gap(4).children(links.map((l, i) =>
         this.btn(t, `${key}:link${i}`, `${/\.(mp4|mov|webm)$/i.test(l.url) ? "▶ " : "↗ "}${l.label.length > 26 ? `${l.label.slice(0, 25)}…` : l.label}`, () => exec("open", [l.url]))))))
-      .when(long, (e) => e.child(div().id(`${key}:more`).text_size(11).text_color(t.accent).cursor_pointer()
+      .when(more, (e) => e.child(div().id(`${key}:more`).text_size(11).text_color(t.accent).cursor_pointer()
         .on_click((_e, cx) => { cx.stop_propagation(); (this.expanded ??= {})[key] = !open; cx.notify(); }).child(open ? "Less" : "Details")))
       // after Status, the card shows the session's last message in full instead of one line
       .when(!g && !!this.asked?.[key] && !!this.why[key]?.full, (e) => e.child(v_flex().w_full().gap(2)
@@ -649,7 +658,7 @@ export default class TaskBoard extends View {
     const header = v_flex().w_full().flex_none().px(14).py(10).gap(6).border_b(1).border_color(t.border)
       .child(h_flex().w_full().gap(8).items_center().child(sans(15, t.foreground, tk.line).font_semibold().flex_1().min_w(0).truncate())
         .when(!shut, (e) => e.child(this.btn(t, "stop", "Stop task", (cx) => this.act(["stop", tk.id], `stopped ${tk.id}`, cx)))))
-      .child(this.finishLine(t, tk))
+      .when(tk.kind !== "ask", (e) => e.child(this.finishLine(t, tk)))
       .when(!shut && !!this.mcp?.[tk.cwd]?.problems?.length, (e) => e.child(h_flex().w_full().gap(6).items_center()
         .child(mono(10, t.blocked, "MCP down").flex_none())
         .child(sans(11, t.foreground, this.mcp[tk.cwd].problems.map((p) => `${p.name}: ${p.why}`).join(" · ")).flex_1().min_w(0).truncate())

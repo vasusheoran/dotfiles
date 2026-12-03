@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, landGates, land, leadOverview, bodyParts, parkedLive, askKind, landFor } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, landGates, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -685,4 +685,28 @@ test("a landing ask shows in Needs you of the task whose line names its epic, no
 test("a landing ask's view keeps its epic", () => {
   assert.equal(landView(ask({ epic: "o/r#3" }), {}).epic, "o/r#3");
   assert.equal(landView(ask(), {}).epic, null);
+});
+
+// Ask (kuchbhi#1452): the new-task box answers before it leads
+test("an ask's answer is its own kind of Needs-you card, titled by what the owner typed", () => {
+  const task = { line: "is 317,515 queries or domains?", kind: "ask", lead: { gate: { kind: "answer", text: "Queries. Recommend: close.", at: "2026-12-03T10:00:00Z#1" } }, cards: [] };
+  const [c] = columns(task).needs;
+  assert.equal(askKind(c), "answer"); assert.equal(c.title, task.line); assert.equal(KIND_LABEL.answer, "💬 Answer");
+  assert.equal(columns({ ...task, kind: undefined }).needs[0].title, "Lead", "a lead's gate keeps its title");
+});
+
+test("an answer splits into the answer, one recommendation and the details", () => {
+  assert.deepEqual(answerParts("Total queries over 30 days.\nRecommend: attach to Epic 21's lead (#1388).\nDetails:\nSELECT 1\nfile.tsx:88"),
+    { answer: "Total queries over 30 days.", recommend: "attach to Epic 21's lead (#1388).", details: "SELECT 1\nfile.tsx:88" });
+  assert.deepEqual(answerParts("Total queries. Recommend: close this. Details: SELECT 1"), { answer: "Total queries.", recommend: "close this.", details: "SELECT 1" });
+  assert.deepEqual(answerParts("Just an answer."), { answer: "Just an answer.", recommend: null, details: "" });
+});
+
+test("an ask whose answer waits a day with no follow-up is due to close; a lead or a pending follow-up never is", () => {
+  const at = "2026-12-03T10:00:00Z#4", t = Date.parse("2026-12-04T10:00:01Z");
+  const ask = (gate) => ({ kind: "ask", lead: { gate } });
+  assert.equal(askExpired(ask({ kind: "answer", at }), t), true);
+  assert.equal(askExpired(ask({ kind: "answer", at }), Date.parse("2026-12-04T09:59:00Z")), false);
+  assert.equal(askExpired(ask(null), t), false);
+  assert.equal(askExpired({ lead: { gate: { kind: "answer", at } } }, t), false);
 });
