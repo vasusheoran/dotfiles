@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands, wakeLine } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -101,6 +101,8 @@ test("wakes: a card moving into done or stalled wakes the lead once; the first l
   assert.deepEqual(wakes({ c1: "stalled" }, { c1: "stalled" }), []);
   assert.deepEqual(wakes({ c1: "review" }, { c1: "done" }), [{ id: "c1", col: "done" }]);
   assert.deepEqual(wakes({ c1: "working" }, { c1: "needs" }), []);
+  // a PR nobody lands waits forever in In review: its lead hears of it, lands it or raises a landing ask (Needs you)
+  assert.deepEqual(wakes({ c1: "working" }, { c1: "review" }), [{ id: "c1", col: "review" }]);
   assert.deepEqual(wakes({}, { c9: "done" }), []);
 });
 
@@ -730,4 +732,9 @@ test("only a landing ask that matches no open task stays outside a task's Needs 
   const tasks = [{ line: "Epic 11: Filtering (zakshahq/kuchbhi#11)" }, { line: "Epic 18: Main green (zakshahq/kuchbhi#18)" }];
   assert.deepEqual(orphanLands(tasks, asks).map((a) => a.id), ["a3"]);
   assert.deepEqual(orphanLands([], asks).map((a) => a.id), ["a1", "a2", "a3"]);
+});
+
+test("the lead's wake line says what to do with a card whose PR waits", () => {
+  assert.equal(wakeLine("c1", "Pager rules", "stalled"), "c1 (Pager rules) is stalled");
+  assert.equal(wakeLine("c13", "WhatsApp relay", "review"), "c13 (WhatsApp relay) has an open PR: land it, or raise a landing ask if only the owner may land it");
 });

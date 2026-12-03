@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, openOverlay, nextCommand, notify, theme, home } from "herdr";
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel, orphanLands } from "./lib.js";
+import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel, orphanLands, wakeLine } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000, MCP_MS = 120_000, LAND_MS = 30_000;
@@ -269,7 +269,7 @@ export default class TaskBoard extends View {
   prStates() { return Object.fromEntries(Object.entries(this.prs).map(([u, v]) => [u, v.state])); }
   groups(t) { return columns(t, { terms: this.terms(), prs: this.prStates() }); }
 
-  // a card that turned done or stalled wakes its lead with one line; held while the lead is working, sent once it is not
+  // a card that turned done, stalled or in review wakes its lead with one line; held while the lead is working, sent once it is not
   wake() {
     const terms = this.terms();
     for (const t of this.tasks) {
@@ -283,7 +283,7 @@ export default class TaskBoard extends View {
       this.prev[t.id] = now;
       const p = this.pending[t.id], lead = terms[t.lead?.terminal];
       if (!p || !Object.keys(p).length || !leadCanTake(lead)) continue;
-      const text = "Board: " + Object.entries(p).map(([id, col]) => `${id} (${t.cards.find((c) => c.id === id)?.title ?? id}) is ${col}`).join("; ") + ".";
+      const text = "Board: " + Object.entries(p).map(([id, col]) => wakeLine(id, t.cards.find((c) => c.id === id)?.title ?? id, col)).join("; ") + ".";
       this.pending[t.id] = {};
       task(["send", t.id, "lead", text]).then((r) => { if (r?.code !== 0) this.pending[t.id] = { ...p, ...this.pending[t.id] }; }); // kept for the next poll
     }

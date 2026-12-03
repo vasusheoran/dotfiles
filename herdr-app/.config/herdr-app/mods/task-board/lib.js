@@ -64,11 +64,15 @@ export function logPath(home, cwd, session) {
   return `${home}/.claude/projects/${String(cwd).replace(/[/.]/g, "-")}/${session}.jsonl`;
 }
 
-// cards that moved into done or stalled since the last look; the first look (prev null) and new cards wake nobody
+// cards that moved into done, stalled or review since the last look; the first look (prev null) and new cards wake nobody
 export function wakes(prev, now) {
   if (!prev) return [];
-  return Object.entries(now).filter(([id, col]) => id in prev && prev[id] !== col && (col === "done" || col === "stalled")).map(([id, col]) => ({ id, col }));
+  return Object.entries(now).filter(([id, col]) => id in prev && prev[id] !== col && ["done", "stalled", "review"].includes(col)).map(([id, col]) => ({ id, col }));
 }
+
+// the line a lead gets for one card; a PR in review waits on someone, so the lead lands it or asks the owner
+export const wakeLine = (id, title, col) => col === "review"
+  ? `${id} (${title}) has an open PR: land it, or raise a landing ask if only the owner may land it` : `${id} (${title}) is ${col}`;
 
 export function cliArgv(args) { return ["work", ["task", ...args]]; }
 
