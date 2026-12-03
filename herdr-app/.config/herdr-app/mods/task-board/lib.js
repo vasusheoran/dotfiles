@@ -368,6 +368,9 @@ export const askExpired = (t, now, term) => t?.kind === "ask" && t.lead?.gate?.k
 // the landing asks that show in a task's Needs you: those whose epic the task's line names
 export const landFor = (line, asks) => asks.filter((a) => hasKey(String(line ?? ""), a.epic));
 
+// a landing ask shows in the Needs you of the task whose line names its epic; only one no open task names stays apart
+export const orphanLands = (tasks, asks) => asks.filter((a) => !tasks.some((t) => hasKey(String(t.line ?? ""), a.epic)));
+
 // the PRs Land lands, in the batch's order: not landed, not held
 export const landSteps = (ask, views) => ask.prs.filter((p) => !["landed", "held"].includes(prStatus(p, views[`${p.repo}#${p.pr}`])[0]));
 

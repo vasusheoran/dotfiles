@@ -131,14 +131,13 @@ function cardRow(c, need) {
       : c.gate ? `<div class="q">${esc(c.gate.kind)}: ${esc(c.gate.headline)}</div>` : c.kind === "command" ? `<div class="q">${COMMAND}</div>` : c.now ? `<div class="now">Now · ${esc(c.now)}</div>` : ""}</button>`;
 }
 
-// Ready to land (kuchbhi#1435), across all tasks: the owner's landing asks, then cards whose gate lands a PR
+// Ready to land (kuchbhi#1435): each landing sits in its task's Needs you; only an ask no open task names shows here
 const landAsk = () => S.data?.land?.asks.find((a) => a.id === S.land);
 function landRows() {
-  const l = S.data?.land ?? { asks: [], gates: [] }, n = l.asks.length + l.gates.length;
-  if (!n) return "";
-  const gate = (g) => `<button class="card land" data-gate="${esc(g.task)}" data-gate-card="${esc(g.card)}"><div class="ttl">${esc(g.title)}</div>
-    <div class="meta">${esc(g.line)} · ${esc(g.card)}</div><div class="q">${esc(g.headline)}</div></button>`;
-  return `<div class="sec land">Ready to land · ${n}${l.running ? " · landing…" : ""}</div>${l.asks.map((a) => landRow(a)).join("")}${l.gates.map(gate).join("")}`;
+  const named = new Set((S.data?.tasks ?? []).flatMap((t) => t.lands ?? [])), l = S.data?.land ?? { asks: [] };
+  const rest = l.asks.filter((a) => !named.has(a.id));
+  if (!rest.length) return "";
+  return `<div class="sec land">Ready to land, no task · ${rest.length}${l.running ? " · landing…" : ""}</div>${rest.map((a) => landRow(a)).join("")}`;
 }
 
 // one landing ask: in Ready to land, or with its kind badge in its task's Needs you
@@ -311,7 +310,6 @@ document.addEventListener("click", (e) => {
   if (d.card) { S.card = d.card; S.view = "card"; scrollTo(0, 0); return render(); }
   if ("back" in d) { S.view = "board"; S.card = null; S.land = null; return render(); }
   if (d.land) { S.land = d.land; S.view = "land"; S.landArm = null; scrollTo(0, 0); return render(); }
-  if (d.gate) { S.task = d.gate; S.card = d.gateCard; S.view = "card"; scrollTo(0, 0); return render(); }
   if (d.landDo) {
     const a = landAsk(); if (!a) return;
     if (d.landDo === "decline") return text ? landPost({ id: a.id, action: "decline", text }) : toast("Write why in the box, then Decline", true);

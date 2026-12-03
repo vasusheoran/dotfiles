@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, landGates, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, landGates, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -732,4 +732,11 @@ test("after a restart the board rebuilds a task from its file alone: no terminal
   const g = columns(task, { terms: {}, prs: { "pr/2": "OPEN", "pr/3": "MERGED" } });
   const at = Object.fromEntries(Object.entries(g).flatMap(([k, v]) => v.map((c) => [c.id, `${k}/${c.col}`])));
   assert.deepEqual(at, { c1: "working/stalled", c2: "review/review", c3: "done/done", c4: "queued/queued", c5: "done/done", c6: "needs/needs" });
+});
+
+test("only a landing ask that matches no open task stays outside a task's Needs you", () => {
+  const asks = [{ id: "a1", epic: "zakshahq/kuchbhi#11" }, { id: "a2", epic: "zakshahq/kuchbhi#18" }, { id: "a3", epic: "zakshahq/kuchbhi#99" }];
+  const tasks = [{ line: "Epic 11: Filtering (zakshahq/kuchbhi#11)" }, { line: "Epic 18: Main green (zakshahq/kuchbhi#18)" }];
+  assert.deepEqual(orphanLands(tasks, asks).map((a) => a.id), ["a3"]);
+  assert.deepEqual(orphanLands([], asks).map((a) => a.id), ["a1", "a2", "a3"]);
 });

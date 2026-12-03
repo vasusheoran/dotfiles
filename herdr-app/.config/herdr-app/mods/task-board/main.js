@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, openOverlay, nextCommand, notify, theme, home } from "herdr";
-import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, landGates, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel } from "./lib.js";
+import { COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, wakes, cliArgv, leadCanTake, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel, orphanLands } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, PR_MS = 60_000, WHY_MS = 20_000, MCP_MS = 120_000, LAND_MS = 30_000;
@@ -240,28 +240,16 @@ export default class TaskBoard extends View {
   }
 
   landStrip(t) {
-    const views = (this.land ?? []).map((a) => [a, landView(a, this.landViews ?? {})]), ready = views.filter(([, v]) => v.landable);
-    const gates = landGates(this.tasks);
-    if (!views.length && !gates.length && !this.landErr) return null;
+    // each landing sits in its task's Needs you; this strip keeps only asks no open task names, so none is lost
+    const views = orphanLands(this.tasks, this.land ?? []).map((a) => [a, landView(a, this.landViews ?? {})]), ready = views.filter(([, v]) => v.landable);
+    if (!views.length && !this.landErr) return null;
     return v_flex().id("land").w_full().flex_none().px(14).py(8).gap(6).border_b(1).border_color(t.border)
       .child(h_flex().w_full().gap(8).items_center()
-        .child(mono(11, t.working, `Ready to land · ${views.length + gates.length}`).flex_1())
+        .child(mono(11, t.working, `Ready to land, no task · ${views.length}`).flex_1())
         .when(ready.length > 1 && !this.landing, (e) => e.child(this.btn(t, "land:all", `Land all ${ready.length}`, async (cx) => {
           for (const [a] of ready) { await this.landAsk(a, cx); if (!/^landed/.test(this.flash)) break; } }, true))))
       .when(!!this.landErr, (e) => e.child(sans(11, t.blocked, this.landErr)))
-      .children(views.map(([a, v]) => this.landCard(t, a, v, "strip")))
-      // a card's own landing gate: Approve tells the card, and its lead lands the PR through the hook as usual
-      .children(gates.map((x) => {
-        const key = `${x.task}/${x.card}`, tk = this.tasks.find((y) => y.id === x.task), c = tk?.cards.find((y) => y.id === x.card);
-        return v_flex().id(`landgate:${key}`).w_full().p(8).gap(4).rounded(7).border_1().border_color(t.working).bg(t.raised)
-          .child(h_flex().w_full().gap(8).child(sans(12, t.foreground, x.title).font_semibold().flex_1().min_w(0).truncate()).child(mono(10, t.dim, `${x.card} · ${x.line.slice(0, 24)}`).flex_none()))
-          .child(sans(11, t.muted, `${x.gate.kind}: ${x.headline}`).w_full())
-          .child(h_flex().w_full().gap(4)
-            .child(this.btn(t, `landgate:${key}:ok`, "Approve", (cx) => this.decide(key, "approve", tk, c, x.gate, cx), true))
-            .child(this.btn(t, `landgate:${key}:no`, "Decline", () => { this.reply = { gate: key, task: x.task, card: x.card, at: x.gate.at }; this.answer.focus(); }))
-            .children(x.links.map((l, i) => this.btn(t, `landgate:${key}:link${i}`, `↗ ${l.label.length > 26 ? `${l.label.slice(0, 25)}…` : l.label}`, () => exec("open", [l.url])))))
-          .when(this.reply?.gate === key, (e) => e.child(sans(11, t.accent, "Why decline? Type, then ↵")).child(this.replyBox(t)));
-      }));
+      .children(views.map(([a, v]) => this.landCard(t, a, v, "strip")));
   }
 
   // each session's newest step (its words, else the tool it is running): every poll while working, else every 20s
@@ -321,7 +309,6 @@ export default class TaskBoard extends View {
       return askCmd(["answer", r.land, "--key", "b", "--by", "owner", "--via", "screen", "--note", text])
         .then((x) => { this.flash = x?.code === 0 ? `held: ${r.title}` : `failed: ${lastLine(x)}`; this.landAt = 0; this.readLand(cx); cx.notify(); });
     }
-    if (r.gate) return this.act(["decline", r.task, r.card, "--at", r.at, text], `declined ${r.card}`, cx);
     this.act([r.question ? "answer" : "send", r.task, r.card, text], `sent to ${r.card}`, cx);
   }
 
@@ -646,7 +633,7 @@ export default class TaskBoard extends View {
           .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.openOverview(this.parked.key, this.parked.title, cx))
           .child(sans(12, t.muted, this.parked.title).w_full().truncate()).child(mono(10, t.accent, "not started · click to see it"))))
         .children(this.tasks.map((x) => {
-        const badge = taskBadge(Object.values(this.groups(x)).flat().map((c) => c.col)), dot = { needs: t.accent, stalled: t.blocked, working: t.working }[badge] ?? t.dim;
+        const badge = taskBadge([...Object.values(this.groups(x)).flat().map((c) => c.col), ...landFor(x.line, this.land ?? []).map(() => "needs")]), dot = { needs: t.accent, stalled: t.blocked, working: t.working }[badge] ?? t.dim;
         return h_flex().id(`task:${x.id}`).w_full().px(folded ? 18 : 12).py(7).gap(8).items_center().cursor_pointer().when(x.id === this.sel, (e) => e.bg(t.selected))
           .on_click((_e, cx) => { this.pickTask(x.id); cx.notify(); })
           .child(div().size(8).flex_none().rounded(4).bg(dot)).when(!folded, (e) => e.child(sans(12, t.foreground, x.line).flex_1().min_w(0).truncate()));
