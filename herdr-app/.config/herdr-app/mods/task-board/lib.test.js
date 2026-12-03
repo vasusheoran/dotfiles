@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, wakes, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, wakeLine } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, wakeLine, COLUMNS, checksState, landWho, waitLine, boardClock, landCard, prRef, taskEpic, STUCK_MS, declineArgs, CI_MS, clockStale, wakeBackoff, deskPrs, takeTold, fileAddArgs } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -23,19 +23,19 @@ test("a session on a permission prompt is needs-you", () => {
   assert.equal(column(card(), { term: live("blocked") }), "needs");
 });
 
-test("an open PR is in review; a merged one is done", () => {
-  assert.equal(column(card({ pr: "u" }), { term: live("idle"), pr: "OPEN" }), "review");
+test("an open PR waits on someone; a merged one is done", () => {
+  assert.notEqual(column(card({ pr: "u" }), { term: live("idle"), pr: "OPEN" }), "review");
   assert.equal(column(card({ pr: "u" }), { term: live("idle"), pr: "MERGED" }), "done");
 });
 
-test("an idle session with no PR is stalled, never needs-you", () => {
-  assert.equal(column(card(), { term: live("idle") }), "stalled");
-  assert.equal(column(card(), { term: live("done") }), "stalled");
+test("an idle session with no PR waits on the lead, never needs-you", () => {
+  assert.equal(column(card(), { term: live("idle") }), "lead");
+  assert.equal(column(card(), { term: live("done") }), "lead");
 });
 
-test("a session whose terminal is gone is stalled", () => {
-  assert.equal(column(card(), { term: null }), "stalled");
-  assert.equal(column(card(), { term: { address: "t-9", state: "exited", status: null } }), "stalled");
+test("a session whose terminal is gone waits on the lead", () => {
+  assert.equal(column(card(), { term: null }), "lead");
+  assert.equal(column(card(), { term: { address: "t-9", state: "exited", status: null } }), "lead");
 });
 
 test("done and parked cards stay where the lead put them", () => {
@@ -49,7 +49,7 @@ test("a gate on a done card still asks the owner", () => {
 
 test("the task badge is its most urgent card", () => {
   assert.equal(taskBadge(["working", "done", "needs"]), "needs");
-  assert.equal(taskBadge(["working", "stalled"]), "stalled");
+  assert.equal(taskBadge(["working", "lead"]), "working");
   assert.equal(taskBadge(["queued", "working"]), "working");
   assert.equal(taskBadge(["done", "parked"]), "done");
   assert.equal(taskBadge([]), "empty");
@@ -64,11 +64,11 @@ test("columns groups cards and a lead gate becomes a needs-you card", () => {
   assert.equal(g.needs[0].gate.kind, "finish");
 });
 
-test("a quiet card waits on its lead, not the owner: it sits in Working as stalled, never in Needs you (kuchbhi#1425)", () => {
+test("a quiet card waits on its lead, not the owner: it sits in Working, never in Needs you (kuchbhi#1425)", () => {
   const task = { id: "t", lead: { terminal: "t-1" }, cards: [card({ id: "c4" }), card({ id: "c5", gate: { kind: "question", text: "?" } })] };
   const g = columns(task, { terms: { "t-9": live("done") }, prs: {} });
   assert.deepEqual(g.needs.map((c) => c.id), ["c5"]);
-  assert.deepEqual(g.working.map((c) => [c.id, c.col]), [["c4", "stalled"]]);
+  assert.deepEqual(g.working.map((c) => [c.id, c.col, c.why]), [["c4", "lead", "stalled"]]);
 });
 
 test("lastAssistantText reads the last assistant text from a Claude log, skipping tool calls and a cut first line", () => {
@@ -93,17 +93,6 @@ test("whyText prefers the log, falls back to the screen, and stays one short lin
 test("logPath follows Claude Code's project folder naming", () => {
   assert.equal(logPath("/Users/v", "/Users/v/work/kuchbhi", "abc"), "/Users/v/.claude/projects/-Users-v-work-kuchbhi/abc.jsonl");
   assert.equal(logPath("/Users/v", "/Users/v/.cfg/x", "s"), "/Users/v/.claude/projects/-Users-v--cfg-x/s.jsonl");
-});
-
-test("wakes: a card moving into done or stalled wakes the lead once; the first look wakes nobody", () => {
-  assert.deepEqual(wakes(null, { c1: "stalled" }), []);
-  assert.deepEqual(wakes({ c1: "working", c2: "working" }, { c1: "stalled", c2: "working" }), [{ id: "c1", col: "stalled" }]);
-  assert.deepEqual(wakes({ c1: "stalled" }, { c1: "stalled" }), []);
-  assert.deepEqual(wakes({ c1: "review" }, { c1: "done" }), [{ id: "c1", col: "done" }]);
-  assert.deepEqual(wakes({ c1: "working" }, { c1: "needs" }), []);
-  // a PR nobody lands waits forever in In review: its lead hears of it, lands it or raises a landing ask (Needs you)
-  assert.deepEqual(wakes({ c1: "working" }, { c1: "review" }), [{ id: "c1", col: "review" }]);
-  assert.deepEqual(wakes({}, { c9: "done" }), []);
 });
 
 test("cliArgv runs the task script through `work`", () => {
@@ -727,9 +716,9 @@ test("after a restart the board rebuilds a task from its file alone: no terminal
     { id: "c4", state: "queued" },
     { id: "c5", state: "done", terminal: "t-5", session: "s5" },
     { id: "c6", state: "started", terminal: "t-6", session: "s6", gate: { kind: "question", text: "q?", at: "a" } }] };
-  const g = columns(task, { terms: {}, prs: { "pr/2": "OPEN", "pr/3": "MERGED" } });
+  const g = columns(task, { terms: {}, prs: { "pr/2": { state: "OPEN", checks: "running", done: 1, total: 3 }, "pr/3": "MERGED" } });
   const at = Object.fromEntries(Object.entries(g).flatMap(([k, v]) => v.map((c) => [c.id, `${k}/${c.col}`])));
-  assert.deepEqual(at, { c1: "working/stalled", c2: "review/review", c3: "done/done", c4: "queued/queued", c5: "done/done", c6: "needs/needs" });
+  assert.deepEqual(at, { c1: "working/lead", c2: "working/ci", c3: "done/done", c4: "queued/queued", c5: "done/done", c6: "needs/needs" });
 });
 
 test("only a landing ask that matches no open task stays outside a task's Needs you", () => {
@@ -737,11 +726,6 @@ test("only a landing ask that matches no open task stays outside a task's Needs 
   const tasks = [{ line: "Epic 11: Filtering (zakshahq/kuchbhi#11)" }, { line: "Epic 18: Main green (zakshahq/kuchbhi#18)" }];
   assert.deepEqual(orphanLands(tasks, asks).map((a) => a.id), ["a3"]);
   assert.deepEqual(orphanLands([], asks).map((a) => a.id), ["a1", "a2", "a3"]);
-});
-
-test("the lead's wake line says what to do with a card whose PR waits", () => {
-  assert.equal(wakeLine("c1", "Pager rules", "stalled"), "c1 (Pager rules) is stalled");
-  assert.equal(wakeLine("c13", "WhatsApp relay", "review"), "c13 (WhatsApp relay) has an open PR: land it, or raise a landing ask if only the owner may land it");
 });
 
 // kuchbhi#1469: a question gate holds 1 to 4 questions, each answered on its own
@@ -759,4 +743,404 @@ test("answerArgs answers one question by number, else the whole gate", () => {
   assert.deepEqual(answerArgs("t", "c1", QG, "SSH SELECT", 1), ["answer", "t", "c1", "--q", "2", "--at", "a#1", "SSH SELECT"], "--at: a stale tap never answers a newer gate");
   assert.deepEqual(answerArgs("t", "c1", QG, "ask Vasu first"), ["answer", "t", "c1", "--q", "2", "--at", "a#1", "ask Vasu first"], "typed text answers the first open question");
   assert.deepEqual(answerArgs("t", "c1", { kind: "question", text: "q?" }, "yes"), ["answer", "t", "c1", "yes"]);
+});
+
+// kuchbhi#1474: no In review column; nothing waits unseen. Working only while something runs; a card waiting on the lead
+// wakes it and comes to the owner after 30 minutes; a PR only the owner may land comes to the owner at once.
+const OPEN = (o = {}) => ({ state: "OPEN", head: H, checks: "green", done: 2, total: 2, who: "lead", ...o });
+const prCard = (o = {}) => card({ pr: "https://github.com/o/r/pull/7", ...o });
+
+test("the board has four columns: Queued, Working, Needs you, Done", () => {
+  assert.deepEqual(COLUMNS.map(([, l]) => l), ["Queued", "Working", "Needs you", "Done"]);
+});
+
+test("checks read from statusCheckRollup: none is green, any still going is running, any failure is failed, anything else unknown", () => {
+  assert.deepEqual(checksState([]), { checks: "green", done: 0, total: 0 });
+  assert.deepEqual(checksState([{ conclusion: "SUCCESS" }, { conclusion: "SKIPPED" }]), { checks: "green", done: 2, total: 2 });
+  assert.deepEqual(checksState([{ conclusion: "SUCCESS" }, { conclusion: "", status: "IN_PROGRESS" }, { state: "PENDING" }]), { checks: "running", done: 1, total: 3 });
+  assert.deepEqual(checksState([{ conclusion: "SUCCESS" }, { conclusion: "FAILURE" }]), { checks: "failed", done: 2, total: 2 });
+  assert.equal(checksState([{ conclusion: "TIMED_OUT" }]).checks, "failed");
+  assert.equal(checksState([{ conclusion: "STALE" }]).checks, "unknown");
+  assert.equal(checksState(undefined).checks, "unknown", "an unread check list");
+});
+
+test("who may land a green PR is what the landing hook answers: only the owner, the lead, or not known yet", () => {
+  const deny = (why) => JSON.stringify({ hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: `merge-green: ${why}` } });
+  assert.equal(landWho(hookVerdict(deny("refused: PR #7 touches protected or customer-facing files; only the owner lands it. Put a merge ask on the screen"))), "owner");
+  assert.equal(landWho(hookVerdict(deny(`refused: no merge-ok record for PR #7 at ${H}.`))), "lead");
+  assert.equal(landWho(hookVerdict(deny("refused: not every check on x has passed"))), "lead");
+  assert.equal(landWho(hookVerdict(JSON.stringify({ hookSpecificOutput: { permissionDecision: "allow", permissionDecisionReason: "ok" } }))), "lead");
+  assert.equal(landWho(hookVerdict(deny("could not read PR #7 of o/r from GitHub; retry the same command"))), null, "a hook that could not read GitHub decides nothing");
+  assert.equal(landWho(hookVerdict("")), null);
+});
+
+test("each row of the table: where a card sits and why", () => {
+  const at = (c, o) => { const t = { id: "t", lead: {}, cards: [{ ...c, id: "c1" }] }, g = columns(t, o);
+    const [k, [x]] = Object.entries(g).find(([, v]) => v.length); return [k, x.col, x.why ?? null]; };
+  const pr = prCard().pr, idle = { "t-9": live("idle") };
+  assert.deepEqual(at(prCard(), { terms: { "t-9": live("working") }, prs: { [pr]: OPEN({ checks: "running" }) } }), ["working", "working", null], "a working session");
+  assert.deepEqual(at(prCard(), { terms: idle, prs: { [pr]: OPEN({ checks: "running", done: 4, total: 6 }) } }), ["working", "ci", "ci"], "checks running");
+  assert.deepEqual(at(prCard(), { terms: idle, prs: { [pr]: OPEN({ checks: "failed" }) } }), ["working", "lead", "failed"], "checks failed");
+  assert.deepEqual(at(prCard(), { terms: idle, prs: { [pr]: OPEN() } }), ["working", "lead", "green"], "green, the lead may land it");
+  assert.deepEqual(at(prCard(), { terms: idle, prs: { [pr]: OPEN({ who: "owner" }) } }), ["needs", "land", "owner"], "green, only the owner may land it");
+  assert.deepEqual(at(card(), { terms: idle }), ["working", "lead", "stalled"], "idle with nothing to show");
+  assert.deepEqual(at(card({ gate: { kind: "publish", text: "x", at: "a" } }), { terms: idle }), ["needs", "needs", null], "a gate");
+  assert.deepEqual(at(card(), { terms: { "t-9": live("blocked") } }), ["needs", "needs", null], "a prompt in the terminal");
+  assert.deepEqual(at(prCard(), { terms: idle, prs: { [pr]: OPEN({ checks: "unknown" }) } }), ["working", "lead", "unknown"], "an unknown check state still has a clock");
+  assert.deepEqual(at(prCard(), { terms: idle, prs: { [pr]: OPEN({ who: undefined }) } }), ["working", "lead", "unknown"], "green, and the hook has not answered yet");
+  assert.deepEqual(at(prCard(), { terms: idle, prs: { [pr]: "OPEN" } }), ["working", "lead", "unknown"], "a PR state with no checks read");
+});
+
+test("after 30 minutes waiting on the lead the card is Stuck in Needs you; a clock for another wait does not count", () => {
+  const now = Date.parse("2026-12-04T10:30:00Z"), t = { id: "t", lead: {}, cards: [card({ id: "c1" })] };
+  const g = (since, why = "stalled") => columns(t, { terms: { "t-9": live("idle") }, waits: { "t/c1": { why, since, told: since } }, now });
+  assert.equal(g("2026-12-04T10:01:00Z").working[0].col, "lead");
+  assert.equal(g("2026-12-04T10:00:00Z").needs[0].col, "stuck");
+  assert.equal(g("2026-12-04T09:00:00Z", "failed").working[0].col, "lead", "the clock of a wait the card has left");
+  assert.equal(STUCK_MS, 30 * 60_000);
+});
+
+test("a Land card and a Stuck card say what they ask, and count as Needs you on the task dot", () => {
+  assert.equal(askKind({ col: "land" }), "land");
+  assert.equal(askKind({ col: "stuck" }), "stuck");
+  assert.equal(KIND_LABEL.stuck, "⚠ Stuck");
+  assert.equal(askKind({ col: "lead" }), null);
+  assert.equal(askKind({ col: "ci" }), null);
+  assert.equal(taskBadge(["working", "land"]), "needs");
+  assert.equal(taskBadge(["ci", "stuck"]), "needs");
+  assert.equal(taskBadge(["ci", "queued"]), "working");
+});
+
+test("a waiting card says what it waits on, and when the lead was told", () => {
+  const now = Date.parse("2026-12-04T10:30:00Z"), w = (why, told) => ({ why, since: "2026-12-04T10:00:00Z", told });
+  assert.equal(waitLine({ col: "ci", checks: { done: 4, total: 6 } }, now), "CI running · 4 of 6 checks done");
+  assert.equal(waitLine({ col: "lead", why: "green", wait: w("green", "2026-12-04T10:18:00Z") }, now), "Waiting on the lead to land, told 12 min ago");
+  assert.equal(waitLine({ col: "lead", why: "failed", wait: w("failed", "2026-12-04T10:29:30Z") }, now), "Checks failed, waiting on the lead, told just now");
+  assert.equal(waitLine({ col: "lead", why: "stalled", wait: w("stalled", null) }, now), "Idle, waiting on the lead, not told yet: it is busy");
+  assert.equal(waitLine({ col: "lead", why: "unknown" }, now), "Checks unclear, waiting on the lead");
+  assert.equal(waitLine({ col: "stuck", why: "green", wait: w("green", "2026-12-04T09:56:00Z") }, now), "The lead was told 34 min ago and hasn't landed it.");
+  assert.equal(waitLine({ col: "stuck", why: "stalled", wait: w("stalled", "2026-12-04T09:56:00Z") }, now), "The lead was told 34 min ago and the card is still idle.");
+  assert.equal(waitLine({ col: "land" }, now), "Only you may land it: the landing hook protects it");
+  assert.equal(waitLine({ col: "working" }, now), "");
+});
+
+test("the lead's wake line is plain short sentences for each wait", () => {
+  assert.equal(wakeLine("c1", "Fuzz CI step", "green"), "c1 (Fuzz CI step): its PR is green and yours to land. Land it.");
+  assert.equal(wakeLine("c4", "Race job", "failed"), "c4 (Race job): its PR checks failed. Get them fixed.");
+  assert.equal(wakeLine("c5", "Pager", "stalled"), "c5 (Pager) is idle with nothing to show. Check on it.");
+  assert.equal(wakeLine("c6", "Relay", "unknown"), "c6 (Relay): the board cannot read its PR checks. Look at the PR.");
+  assert.equal(wakeLine("c7", "Docs", "done"), "c7 (Docs) is done.");
+});
+
+// the web server's clock (one file next to the task files): since and told per waiting card
+const T1 = () => ({ id: "e18", line: "Epic 18 (o/r#18)", lead: { terminal: "t-lead" }, cards: [
+  prCard({ id: "c1", title: "Fuzz", terminal: "t-1" }), card({ id: "c2", title: "Pager", terminal: "t-2" }), prCard({ id: "c3", title: "Lint", terminal: "t-3", pr: "https://github.com/o/r/pull/8" })] });
+const TERMS = (lead = "idle") => ({ "t-lead": live(lead), "t-1": live("idle"), "t-2": live("idle"), "t-3": live("idle") });
+const pick = (e) => e && { why: e.why, since: e.since, told: e.told };
+const PRS = (o1 = {}) => ({ "https://github.com/o/r/pull/7": OPEN(o1), "https://github.com/o/r/pull/8": OPEN({ who: "owner" }) });
+
+test("a card waiting on the lead starts a clock and wakes the lead once; an owner-only PR wakes nobody", () => {
+  const r = boardClock({ tasks: [T1()], terms: TERMS(), prs: PRS(), at: "2026-12-04T10:00:00Z" });
+  assert.deepEqual(Object.fromEntries(Object.entries(r.clock).map(([k, e]) => [k, pick(e)])), { "e18/c1": { why: "green", since: "2026-12-04T10:00:00Z", told: null }, "e18/c2": { why: "stalled", since: "2026-12-04T10:00:00Z", told: null } });
+  assert.deepEqual(r.wake, [{ task: "e18", keys: ["e18/c1", "e18/c2"],
+    text: "Board: c1 (Fuzz): its PR is green and yours to land. Land it. c2 (Pager) is idle with nothing to show. Check on it." }]);
+  const told = Object.fromEntries(Object.entries(r.clock).map(([k, v]) => [k, toldAt(v, "2026-12-04T10:00:00Z")]));
+  const again = boardClock({ tasks: [T1()], terms: TERMS(), prs: PRS(), prev: told, prevCols: r.cols, at: "2026-12-04T10:10:00Z" });
+  assert.deepEqual(again.clock, told, "the same wait keeps its clock"); assert.deepEqual(again.wake, []);
+});
+
+test("a new wait restarts the clock and wakes the lead again; CI running has its own clock and wakes nobody yet", () => {
+  const prev = { "e18/c1": { why: "failed", pr: "https://github.com/o/r/pull/7", head: H, since: "2026-12-04T09:00:00Z", told: "2026-12-04T09:00:00Z", said: { [`failed@${H}`]: "2026-12-04T09:00:00Z" } } };
+  const running = boardClock({ tasks: [T1()], terms: TERMS(), prs: PRS({ checks: "running" }), prev, at: "2026-12-04T10:00:00Z" });
+  assert.deepEqual(pick(running.clock["e18/c1"]), { why: "ci", since: "2026-12-04T10:00:00Z", told: null });
+  assert.ok(!running.wake.some((w) => w.keys.includes("e18/c1")));
+  const green = boardClock({ tasks: [T1()], terms: TERMS(), prs: PRS(), prev, at: "2026-12-04T10:00:00Z" });
+  assert.deepEqual(pick(green.clock["e18/c1"]), { why: "green", since: "2026-12-04T10:00:00Z", told: null });
+  assert.ok(green.wake[0].keys.includes("e18/c1"));
+});
+
+test("a busy lead is not woken; the clock still runs, and the wake goes once the lead is free", () => {
+  const r = boardClock({ tasks: [T1()], terms: TERMS("working"), prs: PRS(), at: "2026-12-04T10:00:00Z" });
+  assert.deepEqual(r.wake, []); assert.equal(r.clock["e18/c1"].since, "2026-12-04T10:00:00Z");
+  const later = boardClock({ tasks: [T1()], terms: TERMS(), prs: PRS(), prev: r.clock, prevCols: r.cols, at: "2026-12-04T10:05:00Z" });
+  assert.deepEqual(later.wake.map((w) => w.keys), [["e18/c1", "e18/c2"]]); assert.equal(later.clock["e18/c1"].since, "2026-12-04T10:00:00Z");
+});
+
+test("a card that turns done tells the lead once; after a restart (no last look) nothing done is told again", () => {
+  const landed = { ...PRS(), "https://github.com/o/r/pull/7": { state: "MERGED" } };
+  const first = boardClock({ tasks: [T1()], terms: TERMS(), prs: landed, at: "2026-12-04T10:00:00Z" });
+  assert.equal(first.clock["e18/c1"], undefined, "the first look tells nobody a card is done");
+  const turned = boardClock({ tasks: [T1()], terms: TERMS(), prs: landed, prevCols: { "e18/c1": "lead" }, at: "2026-12-04T10:00:00Z" });
+  assert.deepEqual(pick(turned.clock["e18/c1"]), { why: "done", since: "2026-12-04T10:00:00Z", told: null });
+  assert.match(turned.wake[0].text, /c1 \(Fuzz\) is done\./);
+  const told = { ...turned.clock, "e18/c1": toldAt(turned.clock["e18/c1"], "2026-12-04T10:00:00Z"), "e18/c2": toldAt(turned.clock["e18/c2"], "2026-12-04T10:00:00Z") };
+  const restarted = boardClock({ tasks: [T1()], terms: TERMS(), prs: landed, prev: told, at: "2026-12-04T10:20:00Z" });
+  assert.deepEqual(restarted.wake, [], "the clock file carries what was told across a restart");
+  assert.equal(restarted.clock["e18/c1"].told, "2026-12-04T10:00:00Z");
+});
+
+test("PR links and the task's epic: the first owner/repo#N in the task's line", () => {
+  assert.equal(prRef("https://github.com/o/r/pull/7"), "o/r#7");
+  assert.equal(prRef("https://example.com/x"), null);
+  assert.equal(taskEpic("Epic 18: Main green (zakshahq/kuchbhi#1408). Then o/r#3"), "zakshahq/kuchbhi#1408");
+  assert.equal(taskEpic("no epic here"), null);
+});
+
+test("a landing ask for a PR a Land card already shows is not shown twice", () => {
+  const asks = [{ id: "a1", epic: "o/r#18", prs: [{ repo: "o/r", pr: 8 }] }, { id: "a2", epic: "o/r#18", prs: [{ repo: "o/r", pr: 8 }, { repo: "o/r", pr: 9 }] }];
+  const cards = [{ col: "land", pr: "https://github.com/o/r/pull/8" }];
+  assert.deepEqual(landFor("Epic 18 (o/r#18)", asks, cards).map((a) => a.id), ["a2"], "a batch with another PR stays");
+  assert.deepEqual(landFor("Epic 18 (o/r#18)", asks).map((a) => a.id), ["a1", "a2"]);
+});
+
+// Land on a card: the same landing ask the lead would raise, the owner's Merge, then the landing chain
+const cardExec = ({ open = [], created = "a-77", verdict = "allow" } = {}) => {
+  const calls = [];
+  let asks = open;
+  const exec = async (cmd, args) => {
+    calls.push([cmd, ...args]);
+    if (cmd === "work" && args[1] === "open") return { code: 0, stdout: JSON.stringify(asks), stderr: "" };
+    if (cmd === "sh" && args.includes("ask")) {
+      asks = [...asks, { id: created, epic: "o/r#18", title: "t", state: "waiting", prs: [{ id: created, repo: "o/r", pr: 8, head: H, key: null, progress: null }] }];
+      return { code: 0, stdout: `${created}\n`, stderr: "" };
+    }
+    if (cmd === "work") return { code: 0, stdout: "", stderr: "" };
+    if (cmd === "sh") return { code: 0, stdout: JSON.stringify({ hookSpecificOutput: { permissionDecision: verdict, permissionDecisionReason: "merge-green: ok" } }), stderr: "" };
+    if (args[1] === "view") return { code: 0, stdout: JSON.stringify({ headRefOid: H, state: calls.some((c) => c[2] === "merge") ? "MERGED" : "OPEN" }), stderr: "" };
+    if (args[1] === "merge") return { code: 0, stdout: "", stderr: "" };
+    return { code: 1, stdout: "", stderr: "unexpected" };
+  };
+  return { calls, exec };
+};
+const LT = { id: "e18", line: "Epic 18: Main green (o/r#18)" }, LC = { id: "c3", title: "Workflow lint", issue: "o/r#1442", pr: "https://github.com/o/r/pull/8" };
+const lopts = (f, o = {}) => ({ exec: f.exec, hook: "/h.sh", cwd: "/home", ...o });
+
+test("Land on an owner-only card raises the landing ask for the task's epic, records the owner's Merge and lands it through the hook", async () => {
+  const f = cardExec(), out = await landCard(LT, LC, OPEN({ who: "owner" }), lopts(f));
+  const mk = f.calls.find((c) => c[0] === "sh" && c.includes("ask")), flag = (k) => mk[mk.indexOf(k) + 1];
+  assert.equal(mk[mk.indexOf("ask") + 1], "ask"); assert.equal(mk[mk.indexOf("ask") + 2], "o/r#1442");
+  assert.deepEqual([flag("--role"), flag("--kind"), flag("--pr"), flag("--head"), flag("--epic"), flag("--batch-key")], ["lead", "merge", "o/r#8", H, "o/r#18", "merge:o/r#18"]);
+  for (const k of ["--title", "--today", "--after", "--checked", "--why-you"]) assert.ok(flag(k), k);
+  assert.match(mk[4], /^1\. .*\n {3}a\) Merge => .*\n {3}b\) Hold => /, "the question file's option block");
+  const flat = f.calls.map((c) => c.join(" "));
+  assert.ok(flat.some((c) => /^work ask answer a-77 --key a --by owner --via screen/.test(c)));
+  assert.ok(flat.includes(`gh pr merge 8 --squash --match-head-commit ${H} -R o/r --delete-branch`));
+  assert.equal(out.ok, true);
+});
+
+test("Land reuses an open landing ask for the same PR and head instead of raising another", async () => {
+  const f = cardExec({ open: [{ id: "a-5", epic: "o/r#18", title: "t", state: "waiting", prs: [{ id: "a-5", repo: "o/r", pr: 8, head: H, key: null, progress: null }] }] });
+  await landCard(LT, LC, OPEN({ who: "owner" }), lopts(f));
+  assert.ok(!f.calls.some((c) => c[0] === "sh" && c.includes("ask")));
+  assert.ok(f.calls.some((c) => c.join(" ").startsWith("work ask answer a-5 --key a")));
+});
+
+test("Decline answers Hold with the owner's reason and sends it to the card; nothing lands", async () => {
+  const f = cardExec(), out = await landCard(LT, LC, OPEN({ who: "owner" }), lopts(f, { hold: "not before the release" }));
+  const flat = f.calls.map((c) => c.join(" "));
+  assert.ok(flat.includes("work ask answer a-77 --key b --by owner --via screen --note not before the release"));
+  assert.ok(flat.includes("work task send e18 c3 The owner held PR o/r#8: not before the release"));
+  assert.ok(!flat.some((c) => c.startsWith("gh pr merge")));
+  assert.equal(out.ok, true);
+});
+
+test("Land refuses a card whose task names no epic, or whose PR the board has not read, and runs nothing", async () => {
+  const f = cardExec();
+  assert.equal((await landCard({ id: "x", line: "no epic" }, LC, OPEN({ who: "owner" }), lopts(f))).ok, false);
+  assert.equal((await landCard(LT, LC, null, lopts(f))).ok, false);
+  assert.deepEqual(f.calls, []);
+});
+
+// Decline takes a card out of Needs you until its PR moves; a customer-facing PR waits on the lead's ask with a preview link
+const H5 = "d".repeat(40);
+const held = (o = {}) => ({ "t/c1": { pr: "https://github.com/o/r/pull/7", head: H, reason: "not before the release", at: "2026-12-04T10:00:00Z", ...o } });
+const one = (o) => { const t = { id: "t", lead: {}, cards: [prCard({ id: "c1" })] }, g = columns(t, { terms: { "t-9": live("idle") }, ...o });
+  const [k, [x]] = Object.entries(g).find(([, v]) => v.length); return [k, x.col, x.why ?? null, x]; };
+
+test("after Decline an owner-only card waits on its card in Working, until the PR gets a new head", () => {
+  const pr = prCard().pr;
+  assert.deepEqual(one({ prs: { [pr]: OPEN({ who: "owner" }) }, declined: held() }).slice(0, 3), ["working", "lead", "declined"]);
+  assert.deepEqual(one({ prs: { [pr]: OPEN({ who: "owner", head: H5 }) }, declined: held() }).slice(0, 3), ["needs", "land", "owner"], "a new head comes back to Land");
+  assert.deepEqual(one({ prs: { [pr]: OPEN({ who: "owner" }) }, declined: held({ pr: "https://github.com/o/r/pull/9" }) }).slice(0, 3), ["needs", "land", "owner"], "a decline of another PR");
+  assert.deepEqual(one({ prs: { [pr]: OPEN({ who: "owner", checks: "running" }) }, declined: held() }).slice(0, 3), ["working", "ci", "ci"], "the card's CI runs");
+  const x = one({ prs: { [pr]: OPEN({ who: "owner" }) }, declined: held() })[3];
+  assert.equal(waitLine(x, Date.parse("2026-12-04T10:05:00Z")), "Declined: not before the release, waiting on the card");
+});
+
+test("a declined card that nobody acts on for 30 minutes is Stuck in Needs you", () => {
+  const pr = prCard().pr, since = "2026-12-04T10:00:00Z", now = Date.parse("2026-12-04T10:30:00Z");
+  const [k, col, , x] = one({ prs: { [pr]: OPEN({ who: "owner" }) }, declined: held(), waits: { "t/c1": { why: "declined", head: H, since, told: since } }, now });
+  assert.deepEqual([k, col], ["needs", "stuck"]);
+  assert.equal(waitLine(x, now), "The lead was told 30 min ago and the card has not acted on it.");
+});
+
+test("a customer-facing PR is not a Land card: it waits on the lead to raise its landing ask with a preview link", () => {
+  const pr = prCard().pr, [k, col, why, x] = one({ prs: { [pr]: OPEN({ who: "preview" }) } });
+  assert.deepEqual([k, col, why], ["working", "lead", "preview"]);
+  assert.equal(waitLine(x), "Needs a preview link: the lead raises the landing ask");
+  assert.equal(wakeLine("c1", "Pricing copy", "preview"), "c1 (Pricing copy): its PR is customer-facing. Raise its landing ask with a preview link.");
+  assert.equal(wakeLine("c1", "Lint", "declined"), "c1 (Lint): the owner declined its PR. See that the card acts on the reason.");
+});
+
+test("the clock keeps a decline while the PR's head is the declined one, and drops it once the PR moves or the card goes", () => {
+  const t = { id: "t", lead: { terminal: "t-lead" }, cards: [prCard({ id: "c1", title: "Lint" })] }, terms = { "t-lead": live("idle"), "t-9": live("idle") };
+  const pr = prCard().pr, at = "2026-12-04T10:00:00Z";
+  const r = boardClock({ tasks: [t], terms, prs: { [pr]: OPEN({ who: "owner" }) }, declined: held(), at });
+  assert.deepEqual(r.declined, held()); assert.deepEqual(pick(r.clock["t/c1"]), { why: "declined", since: at, told: null });
+  assert.match(r.wake[0].text, /the owner declined its PR/);
+  assert.deepEqual(boardClock({ tasks: [t], terms, prs: { [pr]: OPEN({ who: "owner", head: H5 }) }, declined: held(), at }).declined, {});
+  assert.deepEqual(boardClock({ tasks: [], terms, prs: {}, declined: held(), at }).declined, {});
+  assert.deepEqual(boardClock({ tasks: [t], terms, prs: {}, declined: held(), at }).declined, held(), "a PR not read yet keeps its decline");
+});
+
+test("the desk adds a decline to the clock file under its lock, beside what the server wrote, for the server to take in", async () => {
+  const { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmdirSync } = await import("node:fs"), { execFile } = await import("node:child_process");
+  const { join } = await import("node:path"), f = join(mkdtempSync(join((await import("node:os")).tmpdir(), "dcl-")), ".waiting.json");
+  const run = ([cmd, args]) => new Promise((res) => execFile(cmd, args, (e) => res(e ? 1 : 0)));
+  assert.equal(await run(declineArgs(f, "t/c1", held()["t/c1"])), 0);
+  assert.deepEqual(JSON.parse(readFileSync(f, "utf8")).adds, held(), "no file yet");
+  writeFileSync(f, JSON.stringify({ at: "x", clock: { "t/c2": { why: "stalled" } }, declined: { "t/c3": held()["t/c1"] } }));
+  mkdirSync(`${f}.lock`);
+  const waiting = run(declineArgs(f, "t/c1", held()["t/c1"]));
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(JSON.parse(readFileSync(f, "utf8")).adds, undefined, "it waits while the server holds the lock");
+  rmdirSync(`${f}.lock`);
+  assert.equal(await waiting, 0);
+  const out = JSON.parse(readFileSync(f, "utf8"));
+  assert.deepEqual([out.clock, out.declined, out.adds], [{ "t/c2": { why: "stalled" } }, { "t/c3": held()["t/c1"] }, held()]);
+});
+
+// review fixes (kuchbhi#1474): one PR per Land, told once per card/PR/head/reason, deadlines for CI, the desk when the server is down
+const toldAt = (e, at) => ({ ...e, told: at, said: { ...e.said, [`${e.why}@${e.head}`]: at } });
+
+test("Land on a card whose PR sits in the lead's batch raises its own one-PR ask and lands only that PR", async () => {
+  const batch = { id: "a-1", epic: "o/r#18", title: "batch", state: "waiting", after_landing: [], prs: [
+    { id: "a-1", repo: "o/r", pr: 5, head: H2, key: null, progress: null }, { id: "a-2", repo: "o/r", pr: 8, head: H, key: null, progress: null }] };
+  const f = cardExec({ open: [batch] }), out = await landCard(LT, LC, OPEN({ who: "owner" }), lopts(f));
+  const flat = f.calls.map((c) => c.join(" "));
+  assert.ok(f.calls.some((c) => c[0] === "sh" && c.includes("ask")), "its own ask");
+  assert.ok(!flat.some((c) => c.startsWith("work ask answer a-1")), "the lead's batch is left alone");
+  assert.deepEqual(flat.filter((c) => c.startsWith("gh pr merge")), [`gh pr merge 8 --squash --match-head-commit ${H} -R o/r --delete-branch`]);
+  assert.equal(out.ok, true);
+});
+
+test("Decline on a card whose landing ask the owner already answered Merge is refused, not reported held", async () => {
+  const ok = { id: "a-5", epic: "o/r#18", title: "t", state: "approved", after_landing: [], prs: [{ id: "a-5", repo: "o/r", pr: 8, head: H, key: "a", by: "owner", progress: null }] };
+  const f = cardExec({ open: [ok] }), out = await landCard(LT, LC, OPEN({ who: "owner" }), lopts(f, { hold: "wait" }));
+  assert.equal(out.ok, false); assert.match(out.msg, /already approved/);
+  assert.ok(!f.calls.some((c) => c.join(" ").includes("--key b")));
+});
+
+test("the lead is told once per card, PR, head and reason: a working turn in between keeps the mark and the clock", () => {
+  const t = (s) => ({ ...T1(), cards: [prCard({ id: "c1", title: "Fuzz", terminal: "t-1" })] }), terms = (s) => ({ "t-lead": live("idle"), "t-1": live(s) });
+  const a = boardClock({ tasks: [t()], terms: terms("idle"), prs: PRS(), at: "2026-12-04T10:00:00Z" });
+  assert.equal(a.wake.length, 1);
+  const told = { "e18/c1": toldAt(a.clock["e18/c1"], "2026-12-04T10:00:00Z") };
+  const b = boardClock({ tasks: [t()], terms: terms("working"), prs: PRS(), prev: told, prevCols: a.cols, at: "2026-12-04T10:05:00Z" });
+  assert.deepEqual(b.clock["e18/c1"], told["e18/c1"], "kept while the card works");
+  const c = boardClock({ tasks: [t()], terms: terms("idle"), prs: PRS(), prev: b.clock, prevCols: b.cols, at: "2026-12-04T10:10:00Z" });
+  assert.deepEqual(c.wake, [], "idle again: not told again");
+  assert.equal(c.clock["e18/c1"].since, "2026-12-04T10:00:00Z", "the 30 minutes run from the first wait");
+  const d = boardClock({ tasks: [t()], terms: terms("idle"), prs: PRS({ head: H2 }), prev: c.clock, prevCols: c.cols, at: "2026-12-04T10:20:00Z" });
+  assert.equal(d.wake.length, 1, "a new head is a new wait"); assert.equal(d.clock["e18/c1"].since, "2026-12-04T10:20:00Z");
+});
+
+test("a card whose landing ask is open waits on the owner (the ask is in Needs you): no clock, no wake, never Stuck", () => {
+  const pr = prCard().pr, asks = [{ id: "a-1", state: "waiting", prs: [{ repo: "o/r", pr: 7, head: H }] }];
+  const [k, col, why, x] = one({ prs: { [pr]: OPEN({ who: "preview" }) }, asks, waits: { "t/c1": { why: "preview", head: H, since: "2026-12-04T09:00:00Z" } }, now: Date.parse("2026-12-04T10:00:00Z") });
+  assert.deepEqual([k, col, why], ["working", "asked", "asked"]);
+  assert.equal(waitLine(x), "Its landing ask waits on you in Needs you");
+  const t = { id: "t", lead: { terminal: "t-lead" }, cards: [prCard({ id: "c1" })] };
+  const r = boardClock({ tasks: [t], terms: { "t-lead": live("idle"), "t-9": live("idle") }, prs: { [pr]: OPEN({ who: "preview" }) }, asks, at: "2026-12-04T10:00:00Z" });
+  assert.deepEqual([r.clock, r.wake], [{}, []]);
+  assert.equal(one({ prs: { [pr]: OPEN({ who: "preview", head: H2 }) }, asks })[1], "lead", "an ask for another head does not count");
+});
+
+test("CI that never finishes has a deadline: after 60 minutes it is Stuck, and the lead is told once then", () => {
+  assert.equal(CI_MS, 60 * 60_000);
+  const pr = prCard().pr, since = "2026-12-04T09:00:00Z", w = { "t/c1": { why: "ci", head: H, since } };
+  const [k, col, , x] = one({ prs: { [pr]: OPEN({ checks: "running" }) }, waits: w, now: Date.parse("2026-12-04T10:00:00Z") });
+  assert.deepEqual([k, col], ["needs", "stuck"]); assert.equal(waitLine(x, Date.parse("2026-12-04T10:00:00Z")), "CI hasn't finished in 60 min");
+  assert.equal(one({ prs: { [pr]: OPEN({ checks: "running" }) }, waits: w, now: Date.parse("2026-12-04T09:59:00Z") })[1], "ci");
+  const t = { id: "t", lead: { terminal: "t-lead" }, cards: [prCard({ id: "c1", title: "Race" })] }, terms = { "t-lead": live("idle"), "t-9": live("idle") };
+  const prs = { [pr]: OPEN({ checks: "running" }) }, prev = { "t/c1": { why: "ci", pr, head: H, since, told: null, said: {} } };
+  assert.deepEqual(boardClock({ tasks: [t], terms, prs, prev, at: "2026-12-04T09:59:00Z" }).wake, []);
+  assert.deepEqual(boardClock({ tasks: [t], terms, prs, prev, at: "2026-12-04T10:00:00Z" }).wake.map((x) => x.text), ["Board: c1 (Race): its PR checks have run for over 60 min. Look at them."]);
+});
+
+test("the desk sees a clock file older than 2 minutes, or none, as the board server not running", () => {
+  const now = Date.parse("2026-12-04T10:00:00Z");
+  assert.equal(clockStale(null, now), true);
+  assert.equal(clockStale({ at: "2026-12-04T09:57:59Z" }, now), true);
+  assert.equal(clockStale({ at: "2026-12-04T09:58:30Z" }, now), false);
+});
+
+test("a lead that cannot be told is tried again after 30s, 2m, 10m, then every 30m", () => {
+  assert.deepEqual([1, 2, 3, 4, 9].map(wakeBackoff), [30_000, 120_000, 600_000, 1_800_000, 1_800_000]);
+});
+
+test("the desk reads only the PRs the clock file does not have fresh, never for done cards, and its own MERGED wins", () => {
+  const u = (n) => `https://github.com/o/r/pull/${n}`, tasks = [{ cards: [{ state: "started", pr: u(1) }, { state: "started", pr: u(2) }, { state: "done", pr: u(3) }, { state: "parked", pr: u(4) }] }];
+  const file = { prs: { [u(1)]: OPEN() } };
+  assert.deepEqual(deskPrs(tasks, {}, file, true, 0).read, [u(2)]);
+  assert.deepEqual(deskPrs(tasks, {}, file, false, 0).read, [u(1), u(2)], "a stale file: read them all");
+  assert.deepEqual(deskPrs(tasks, { [u(2)]: { state: "OPEN", at: 0 } }, file, true, 30_000).read, [], "read less than a minute ago");
+  const own = { [u(1)]: { state: "MERGED", at: 0 } };
+  assert.equal(deskPrs(tasks, own, file, true, 0).prs[u(1)], "MERGED", "the desk's newer MERGED wins");
+  assert.equal(deskPrs(tasks, {}, file, false, 0).prs[u(1)], undefined, "a stale file's facts are not used");
+  assert.equal(deskPrs(tasks, {}, file, true, 0).prs[u(1)].checks, "green");
+});
+
+// re-review fixes: the desk keeps who may land from the file, old entries carry over, no wake for a card waiting on the owner
+test("while the server is down the desk keeps who may land from the clock file for the same PR and head", () => {
+  const u = "https://github.com/o/r/pull/1", tasks = [{ cards: [{ state: "started", pr: u }] }];
+  const own = { [u]: { state: "OPEN", at: 0, f: { state: "OPEN", head: H, checks: "green", done: 1, total: 1 } } };
+  assert.equal(deskPrs(tasks, own, { prs: { [u]: OPEN({ who: "owner" }) } }, false, 0).prs[u].who, "owner");
+  assert.equal(deskPrs(tasks, own, { prs: { [u]: OPEN({ who: "owner", head: H2 }) } }, false, 0).prs[u].who, undefined, "another head: not known");
+});
+
+test("a green wait stays green when who may land is not known, so its clock and mark stay", () => {
+  const t = { id: "t", lead: { terminal: "t-lead" }, cards: [prCard({ id: "c1" })] }, terms = { "t-lead": live("idle"), "t-9": live("idle") }, pr = prCard().pr;
+  const e = { why: "green", pr, head: H, since: "2026-12-04T09:00:00Z", told: "2026-12-04T09:00:00Z", said: { [`green@${H}`]: "2026-12-04T09:00:00Z" } };
+  const r = boardClock({ tasks: [t], terms, prs: { [pr]: OPEN({ who: undefined }) }, prev: { "t/c1": e }, at: "2026-12-04T10:00:00Z" });
+  assert.deepEqual([r.clock["t/c1"], r.wake], [e, []]);
+});
+
+test("an entry written before the clock kept PRs and heads carries over: same since and told, no new wake, PR and head filled in", () => {
+  const t = { id: "t", lead: { terminal: "t-lead" }, cards: [prCard({ id: "c1" })] }, terms = { "t-lead": live("idle"), "t-9": live("idle") }, pr = prCard().pr;
+  const r = boardClock({ tasks: [t], terms, prs: { [pr]: OPEN() }, prev: { "t/c1": { why: "green", since: "2026-12-03T00:00:00Z", told: "2026-12-03T00:00:00Z" } }, at: "2026-12-04T00:00:00Z" });
+  assert.deepEqual(r.wake, []);
+  assert.deepEqual(r.clock["t/c1"], { why: "green", pr, head: H, since: "2026-12-03T00:00:00Z", told: "2026-12-03T00:00:00Z", said: { [`green@${H}`]: "2026-12-03T00:00:00Z" } });
+});
+
+test("a card at a prompt or a gate is the owner's: its untold wait wakes nobody", () => {
+  const pr = prCard().pr, prev = { "t/c1": { why: "green", pr, head: H, since: "2026-12-04T00:00:00Z", told: null, said: {} } };
+  const t = (o) => ({ id: "t", lead: { terminal: "t-lead" }, cards: [prCard({ id: "c1", ...o })] });
+  assert.deepEqual(boardClock({ tasks: [t()], terms: { "t-lead": live("idle"), "t-9": live("blocked") }, prs: { [pr]: OPEN() }, prev, at: "2026-12-04T00:01:00Z" }).wake, []);
+  assert.deepEqual(boardClock({ tasks: [t({ gate: { kind: "publish", text: "x", at: "a" } })], terms: { "t-lead": live("idle"), "t-9": live("idle") }, prs: { [pr]: OPEN() }, prev, at: "2026-12-04T00:01:00Z" }).wake, []);
+});
+
+test("what the desk told while the server was down is taken into the server's clock, so the lead is not told again", () => {
+  const pr = prCard().pr, base = { why: "green", pr, head: H, since: "2026-12-04T09:00:00Z", told: null, said: {} };
+  const desk = { "t/c1": { ...base, told: "2026-12-04T09:05:00Z", said: { [`green@${H}`]: "2026-12-04T09:05:00Z" } }, "t/c2": { why: "stalled", pr: null, head: null, since: "x", told: "y", said: { "stalled@null": "y" } } };
+  const clock = { "t/c1": base, "t/c3": { why: "failed", pr, head: H2, since: "z", told: null, said: {} } };
+  assert.deepEqual(takeTold(clock, desk), { "t/c1": desk["t/c1"], "t/c2": desk["t/c2"], "t/c3": clock["t/c3"] });
+  assert.deepEqual(takeTold({ "t/c1": { ...base, why: "failed" } }, desk)["t/c1"].told, null, "a mark for another wait does not count");
+});
+
+test("the desk adds its told entries to the clock file under the same lock", async () => {
+  const { mkdtempSync, writeFileSync, readFileSync } = await import("node:fs"), { execFile } = await import("node:child_process");
+  const { join } = await import("node:path"), f = join(mkdtempSync(join((await import("node:os")).tmpdir(), "tld-")), ".waiting.json");
+  writeFileSync(f, JSON.stringify({ at: "x", toldAdds: { "t/c9": { why: "stalled" } } }));
+  const [cmd, args] = fileAddArgs(f, "toldAdds", { "t/c1": { why: "green", told: "y" } });
+  await new Promise((res) => execFile(cmd, args, res));
+  assert.deepEqual(JSON.parse(readFileSync(f, "utf8")).toldAdds, { "t/c9": { why: "stalled" }, "t/c1": { why: "green", told: "y" } });
+});
+
+test("a desk card whose green wait has nobody known to land it stays green and reaches Stuck after 30 minutes", () => {
+  const pr = prCard().pr, prs = { [pr]: OPEN({ who: undefined }) }, w = { why: "green", pr, head: H, since: "2026-12-04T00:00:00Z", told: "2026-12-04T00:00:00Z", said: {} };
+  const [k, col, why, x] = one({ prs, waits: { "t/c1": w }, now: Date.parse("2026-12-04T00:10:00Z") });
+  assert.deepEqual([k, col, why], ["working", "lead", "green"]); assert.match(waitLine(x, Date.parse("2026-12-04T00:10:00Z")), /^Waiting on the lead to land/);
+  assert.deepEqual(one({ prs, waits: { "t/c1": w }, now: Date.parse("2026-12-04T01:00:00Z") }).slice(0, 3), ["needs", "stuck", "green"]);
+  assert.equal(one({ prs, waits: { "t/c1": { ...w, head: H2 } } })[2], "unknown", "a clock for another head does not count");
 });

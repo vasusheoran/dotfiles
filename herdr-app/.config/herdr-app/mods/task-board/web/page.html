@@ -23,7 +23,9 @@ main{padding:10px 12px 20px;display:flex;flex-direction:column;gap:10px}
 .sec{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);margin:8px 4px 0}
 .card{display:block;background:var(--pane);border:1px solid var(--line);border-radius:14px;padding:12px 14px;width:100%;text-align:left;color:var(--fg);font:inherit}
 .card.need{border-color:var(--accent)}.kind{display:inline-block;font-size:11px;font-weight:600;padding:1px 6px;border:1px solid;border-radius:5px;margin-bottom:6px}
-.kind.answer{color:#b58cf0}.kind.land{color:var(--ok)}.rec{color:var(--accent)}.kind.command{color:var(--bad)}.kind.question{color:var(--accent)}.kind.approve{color:var(--dim)}.card.land{border-color:var(--ok)}.sec.land{color:var(--ok)}
+.kind.answer{color:#b58cf0}.kind.land{color:var(--ok)}.rec{color:var(--accent)}.kind.command{color:var(--bad)}.kind.question{color:var(--accent)}.kind.approve{color:var(--dim)}.kind.stuck{color:var(--bad)}
+/* a waiting card's line: the machine runs (green), the lead has it (amber), past its deadline (red) */
+.ln{font-size:13px;margin-top:6px;overflow-wrap:anywhere;color:var(--warn)}.ln.ci{color:var(--ok)}.ln.stuck{color:var(--bad)}.ln.land{color:var(--fg)}.card.land{border-color:var(--ok)}.sec.land{color:var(--ok)}
 .prs{margin-top:10px;display:flex;flex-direction:column;gap:8px}.pr{display:flex;flex-direction:column;align-items:flex-start;gap:4px}.pr .meta{margin:0 2px}
 .st{font-size:12px;font-weight:600;color:var(--warn)}.st.ready,.st.landed{color:var(--ok)}.st.red,.st.closed,.st.failed{color:var(--bad)}
 .btn.go{background:var(--ok);color:#111;font-weight:600}
@@ -119,17 +121,30 @@ function header(t) {
 }
 
 // what a Needs-you card asks of the owner (kuchbhi#1451)
-const KINDS = { answer: "💬 Answer", land: "⇡ Land", command: "⌘ Command", question: "? Question", approve: "✓ Approve" };
+const KINDS = { answer: "💬 Answer", land: "⇡ Land", command: "⌘ Command", question: "? Question", approve: "✓ Approve", stuck: "⚠ Stuck" };
 const COMMAND = "Waiting at a prompt in its terminal, often a command to approve. Answer it on the Mac.";
+const prNum = (c) => (c.pr ? "#" + c.pr.split("/").pop() : null);
 const kindBadge = (kind, extra = "") => (KINDS[kind] ? `<div><span class="kind ${kind}">${KINDS[kind]}${esc(extra)}</span></div>` : "");
 
 function cardRow(c, need) {
-  const meta = [c.id === "lead" ? null : c.id, c.issue, c.col === "stalled" ? "quiet" : null, c.lastAnswer].filter(Boolean).join(" · ");
+  const meta = [c.id === "lead" ? null : c.id, c.issue, prNum(c), c.lastAnswer].filter(Boolean).join(" · ");
   return `<button class="card${need ? " need" : ""}" data-card="${esc(c.id)}">${need ? kindBadge(c.kind) : ""}<div class="ttl">${esc(c.title)}</div>
     ${meta ? `<div class="meta">${esc(meta)}</div>` : ""}
     ${c.gate?.parts ? `<div class="q">${esc(c.gate.parts.answer)}</div>${c.gate.parts.recommend ? `<div class="q rec">Recommend: ${esc(c.gate.parts.recommend)}</div>` : ""}`
       : c.gate?.questions ? `<div class="q">${esc(c.gate.headline)} · ${c.gate.questions.filter((x) => x.pick != null).length} of ${c.gate.questions.length} answered</div>`
-      : c.gate ? `<div class="q">${esc(c.gate.kind)}: ${esc(c.gate.headline)}</div>` : c.kind === "command" ? `<div class="q">${COMMAND}</div>` : c.now ? `<div class="now">Now · ${esc(c.now)}</div>` : ""}</button>`;
+      : c.gate ? `<div class="q">${esc(c.gate.kind)}: ${esc(c.gate.headline)}</div>` : c.kind === "command" ? `<div class="q">${COMMAND}</div>` : c.line ? `<div class="ln ${esc(c.col)}">${esc(c.line)}</div>` : c.now ? `<div class="now">Now · ${esc(c.now)}</div>` : ""}</button>`;
+}
+
+// a card only the owner may land (Land, Decline) or one the lead left for 30 minutes (Tell lead, the lead's view), kuchbhi#1474
+function ownerDetail(t, c) {
+  const armed = S.landArm?.id === `${t.id}/${c.id}` && Date.now() - S.landArm.at < 3000, land = c.kind === "land";
+  return `<main><button class="back" data-back>‹ Board</button>
+    <div class="card need">${kindBadge(c.kind)}<div class="ttl">${esc(c.title)}</div><div class="meta">${esc([c.id, c.issue, prNum(c)].filter(Boolean).join(" · "))}</div>
+      <div class="ln ${esc(c.col)} msg">${esc(c.line)}</div>${c.pr ? `<div class="links"><a class="lk" href="${esc(c.pr)}" target="_blank" rel="noopener">↗ ${esc(prNum(c))}</a></div>` : ""}</div>
+    <textarea id="box" placeholder="${land ? "A reason, to Decline" : "Tell the lead something"}"></textarea>
+    ${land ? `<div class="acts"><button class="btn" data-do="hold">Decline</button><button class="btn go" data-do="land">${armed ? "Tap again to land" : "Land"}</button></div>`
+      : `<div class="acts"><button class="btn" data-nav="lead">The lead</button><button class="btn pri" data-do="tell-lead">Tell lead</button></div>`}
+    ${findIn(c.name)}</main>`;
 }
 
 // Ready to land (kuchbhi#1435): each landing sits in its task's Needs you; only an ask no open task names shows here
@@ -200,7 +215,8 @@ function detail(t, c) {
         : qs ? `<div class="q msg">${esc(g.text)}</div><div class="meta">${qs.filter((x) => x.pick != null).length} of ${qs.length} answered</div>${qhtml}${links ? `<div class="links">${links}</div>` : ""}${cmds}`
         : g ? `<div class="q msg">${esc(g.kind)}: ${esc(g.text)}</div>${links ? `<div class="links">${links}</div>` : ""}${cmds}` : c.kind === "command" ? `<div class="q msg">${COMMAND}</div>` : c.now ? `<div class="now">Now · ${esc(c.now)}</div>` : ""}
       ${c.note ? `<div class="meta msg" style="margin-top:8px">${esc(c.note)}</div>` : ""}
-      ${c.pr ? `<div class="links"><a class="lk" href="${esc(c.pr)}" target="_blank" rel="noopener">↗ PR</a></div>` : ""}</div>
+      ${c.line ? `<div class="ln ${esc(c.col)} msg">${esc(c.line)}</div>` : ""}
+      ${c.pr ? `<div class="links"><a class="lk" href="${esc(c.pr)}" target="_blank" rel="noopener">↗ ${esc(prNum(c))}</a></div>` : ""}</div>
     ${c.lastAnswer ? `<div class="card"><div class="meta">Before this</div><div class="msg" style="margin-top:4px">${esc(c.lastAnswer)}</div></div>` : ""}
     <textarea id="box" placeholder="${hint}"></textarea>
     ${ans ? `<div class="acts"><button class="btn" data-do="send">Send</button><button class="btn pri" data-do="approve">Proceed</button></div>`
@@ -299,7 +315,7 @@ function render() {
   if ((S.view === "card" || S.view === "screen") && !c) { S.view = "board"; S.card = null; }
   if (S.view === "land" && !landAsk()) { S.view = "board"; S.land = null; }
   if (S.view === "ov" && !S.ov) S.view = "next";
-  const body = { card: () => detail(t, c), screen: () => screen(c), lead: () => lead(t), next, new: () => newTask(t), land: () => landDetail(landAsk()), ov: () => overview(t) }[S.view]?.() ?? board(t);
+  const body = { card: () => (c.kind === "land" || c.kind === "stuck" ? ownerDetail(t, c) : detail(t, c)), screen: () => screen(c), lead: () => lead(t), next, new: () => newTask(t), land: () => landDetail(landAsk()), ov: () => overview(t) }[S.view]?.() ?? board(t);
   const tab = S.view === "ov" ? "next" : ["lead", "next"].includes(S.view) ? S.view : "board";
   app.innerHTML = header(t) + body + `<nav>${[["board", "▤", "Board"], ["lead", "◎", "Lead"], ["next", "⌕", "Next"]]
     .map(([v, i, l]) => `<button class="${tab === v ? "on" : ""}" data-nav="${v}"><b>${i}</b>${l}</button>`).join("")}</nav>`;
@@ -340,6 +356,14 @@ document.addEventListener("click", (e) => {
   }
   if (!d.do || !c) return;
   if (d.do === "screen") { S.view = "screen"; S.screen = null; render(); return readScreen(); }
+  if (d.do === "tell-lead") return text ? act({ action: "send", task: t.id, card: "lead", text }, "Sent to the lead", "stay") : toast("Write something first", true);
+  if (d.do === "hold") return text ? landPost({ task: t.id, card: c.id, action: "decline", text }) : toast("Write why in the box, then Decline", true);
+  if (d.do === "land") {
+    // a second tap within 3 seconds lands, so one stray tap never does
+    const id = `${t.id}/${c.id}`;
+    if (S.landArm?.id === id && Date.now() - S.landArm.at < 3000) return landPost({ task: t.id, card: c.id, action: "land" });
+    S.landArm = { id, at: Date.now() }; render(); return setTimeout(render, 3100);
+  }
   if (d.do === "status") return act({ action: "send", task: t.id, card: c.id, text: STATUS_ASK }, "Asked for status", "stay");
   if (d.do === "approve") return act({ action: "approve", task: t.id, card: c.id, at: c.gate.at, text }, c.gate.kind === "finish" ? "Approved: finish line agreed" : c.gate.kind === "answer" ? "Proceeding" : "Approved");
   // one question of a question gate: a tapped option, or what was typed for the first question that waits

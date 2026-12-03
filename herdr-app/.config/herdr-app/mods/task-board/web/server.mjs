@@ -4,14 +4,15 @@
 // Run: node server.mjs (serve) · node server.mjs set-pass (store a passphrase hash, read from stdin)
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
-import { readFileSync, writeFileSync, mkdirSync, createReadStream, statSync, realpathSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, createReadStream, statSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname, extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { pipeline } from "node:stream";
-import { actArgs, safeFile, hashPass, checkPass, Sessions, originOk, peerOk, clientAddr, safeHref } from "./guard.js";
+import { actArgs, cardOf, safeFile, hashPass, checkPass, Sessions, originOk, peerOk, clientAddr, safeHref } from "./guard.js";
 import { columns, gateLinks, gateCommands, headline, lastAnswer, leadState, lastActivity, whyText, fullText, logPath,
-  nextLeads, stuckEpics, epicSubs, EPICS_QUERY, landView, land, leadOverview, bodyParts, askKind, landFor, answerParts } from "../lib.js";
+  nextLeads, stuckEpics, epicSubs, EPICS_QUERY, landView, land, leadOverview, bodyParts, askKind, landFor, answerParts,
+  checksState, landWho, hookInput, hookVerdict, prRef, boardClock, waitLine, landCard, markTold, wakeBackoff, takeTold } from "../lib.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const TYPES = { ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -30,7 +31,7 @@ function send(res, code, data, type = "application/json") {
 
 export async function start({ host = "192.168.29.140", port = 8770, allow = ["192.168.29.155", "192.168.29.140", "127.0.0.1"], home = homedir(),
   passFile = join(homedir(), ".config", "task-board-web", "pass.hash"), roots = [join(homedir(), "workspace"), join(homedir(), "handoffs")],
-  path = [join(homedir(), ".local", "bin"), "/opt/homebrew/bin", join(homedir(), ".local", "share", "fnm", "aliases", "default", "bin"), "/usr/local/bin", "/usr/bin", "/bin"].join(":"), tickMs = 300_000 } = {}) {
+  path = [join(homedir(), ".local", "bin"), "/opt/homebrew/bin", join(homedir(), ".local", "share", "fnm", "aliases", "default", "bin"), "/usr/local/bin", "/usr/bin", "/bin"].join(":"), tickMs = 300_000, watchMs = 30_000, beatMs = 60_000 } = {}) {
   const env = { ...process.env, PATH: path, HOME: home }, sessions = new Sessions();
   const tasks = async () => { const r = await run("work", ["task", "ls"], env); try { return JSON.parse(r.stdout).filter((t) => t.state === "open"); } catch { return []; } };
   const terms = async () => {
@@ -59,30 +60,115 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
     }));
     return { asks, views };
   };
+  // the data itself, never the cache: a Land clears the cache while a read is out
+  const landData = async () => {
+    if (!landCache || Date.now() - landCache.at > LAND_MS) { const data = await readLand(); landCache = { at: Date.now(), data }; return data; }
+    return landCache.data;
+  };
   const landList = async () => {
-    if (!landCache || Date.now() - landCache.at > LAND_MS) landCache = { at: Date.now(), data: await readLand() };
-    const { asks, views } = landCache.data;
+    const { asks, views } = await landData();
     return asks.map((a) => landView(a, views)).filter((v) => !v.settled);
   };
 
+  // The one clock (kuchbhi#1474): this server always runs, so it reads each card's PR (at most every 60s), asks the landing hook
+  // who may land a green one (once per head, again after 10 minutes), keeps the clock (lib.js boardClock) in a file next to the task
+  // files, and sends the lead's wakes. The desk board reads the file; it sends wakes only while this server is not running.
+  // The owner's Declines live in the same file: the desk adds its own under "adds", which a save takes in under the file's lock.
+  const WAIT_FILE = join(home, "handoffs", "tasks", ".waiting.json"), LOCK = `${WAIT_FILE}.lock`, PR_MS = 60_000, WHO_MS = 600_000;
+  let clock = {}, facts = {}, prevCols = null, declined = {};
+  const readFile = () => { try { return JSON.parse(readFileSync(WAIT_FILE, "utf8")); } catch { return {}; } };
+  const prRead = {}, whoOf = {}, failed = {};
+  { const f = readFile(); clock = f.clock ?? {}; declined = f.declined ?? {}; prevCols = f.cols ?? null;
+    // the last facts stand in until GitHub answers, so an unreadable GitHub at start moves no card and wakes nobody
+    for (const [u, x] of Object.entries(f.prs ?? {})) prRead[u] = { at: 0, f: x }; }
+  // the lock is a directory, as for the desk; one left by a crash is taken after 10 seconds
+  const lock = async () => {
+    for (let i = 0; ; i++) {
+      try { mkdirSync(LOCK); return; } catch {}
+      try { if (i >= 200 || Date.now() - statSync(LOCK).mtimeMs > 10_000) { rmSync(LOCK, { recursive: true, force: true }); continue; } } catch {}
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  };
+  // read, change and write the file under its lock
+  const edit = async (fn) => {
+    mkdirSync(dirname(WAIT_FILE), { recursive: true });
+    await lock();
+    try { const f = fn(readFile()); writeFileSync(`${WAIT_FILE}.tmp`, JSON.stringify(f)); renameSync(`${WAIT_FILE}.tmp`, WAIT_FILE); }
+    finally { rmSync(LOCK, { recursive: true, force: true }); }
+  };
+  // a save takes in what was added meanwhile: Declines (adds) and what the desk told while this server was down (toldAdds)
+  const save = (at) => edit((f) => {
+    Object.assign(declined, f.adds ?? {}); clock = takeTold(clock, f.toldAdds);
+    return { at, prs: facts, clock, cols: prevCols, declined };
+  });
+  // the time a pass starts, so a long pass never reads as a stopped server to the desk
+  const stamp = () => edit((f) => ({ ...f, at: new Date().toISOString() }));
+  const prFacts = async (url) => {
+    if (prRead[url] && Date.now() - prRead[url].at < PR_MS) return prRead[url].f;
+    const r = await run("gh", ["pr", "view", url, "--json", "state,headRefOid,statusCheckRollup"], env);
+    let v = null; try { if (r.code === 0) v = JSON.parse(r.stdout); } catch {}
+    if (!v?.state) return prRead[url]?.f; // GitHub unreadable: keep the last read
+    const f = { state: v.state, head: v.headRefOid, ...checksState(v.statusCheckRollup) }, ref = prRef(url), key = `${ref}@${f.head}`;
+    if (ref && f.state === "OPEN" && f.checks === "green") {
+      if (!whoOf[key] || Date.now() - whoOf[key].at > WHO_MS) {
+        const [repo, n] = ref.split("#"), h = await run("sh", ["-c", 'printf %s "$1" | bash "$2"', "sh", hookInput(repo, n, f.head, home), hook], env);
+        const verdict = hookVerdict(h.stdout), who = landWho(verdict);
+        // customers see it: the lead raises the landing ask with a preview link (the plugin's own list, which the hook keeps too)
+        const preview = who === "owner" && (await run("work", ["pr-customer", repo, n], env)).code === 0;
+        if (who) whoOf[key] = { who: preview ? "preview" : who, at: Date.now() };
+      }
+      if (whoOf[key]) f.who = whoOf[key].who;
+    }
+    prRead[url] = { at: Date.now(), f }; return f;
+  };
+  const openAsks = async () => (await landData()).asks;
+  const pass = async () => {
+    await stamp();
+    const [ts, tm, asks] = await Promise.all([tasks(), terms(), openAsks()]), got = {};
+    const urls = [...new Set(ts.flatMap((t) => t.cards.filter((c) => /^https:\/\/github\.com\//.test(c.pr ?? "") && c.state !== "done" && c.state !== "parked").map((c) => c.pr)))];
+    await Promise.all(urls.map(async (u) => { const f = await prFacts(u); if (f) got[u] = f; }));
+    const at = new Date().toISOString();
+    Object.assign(declined, readFile().adds ?? {}); clock = takeTold(clock, readFile().toldAdds);
+    const r = boardClock({ tasks: ts, terms: tm, prs: got, prev: clock, prevCols, declined, asks, at });
+    for (const w of r.wake) {
+      // a wake that failed waits out its backoff (30s, 2m, 10m, then 30m) instead of trying every pass
+      if (failed[w.task]?.next > Date.now()) continue;
+      const x = await run("work", ["task", "send", w.task, "lead", w.text], env);
+      if (x.code === 0) { markTold(r.clock, w.keys, at); delete failed[w.task]; continue; }
+      const n = (failed[w.task]?.n ?? 0) + 1; failed[w.task] = { n, next: Date.now() + wakeBackoff(n) };
+      console.error(`wake ${w.task} (exit ${x.code}, try ${n}): ${x.stderr.trim()}`);
+    }
+    facts = got; clock = r.clock; prevCols = r.cols; declined = r.declined;
+    await save(at);
+  };
+  // one pass at a time: a pass asked for while one runs is that pass
+  let running = null;
+  // while a pass runs, its time is written again every minute too: a pass longer than 2 minutes is still a running server
+  const watch = () => (running ??= (async () => {
+    const beat = setInterval(() => stamp().catch(() => {}), beatMs);
+    try { await pass(); } finally { clearInterval(beat); }
+  })().catch((e) => console.error(`watch: ${e?.message ?? e}`)).finally(() => { running = null; }));
+  const first = watch();
+
   async function state() {
-    const [ts, tm] = await Promise.all([tasks(), terms()]), asks = await landList();
-    return { at: Date.now(), land: { running: landing, last: landLast, asks },
+    await first;
+    const [ts, tm] = await Promise.all([tasks(), terms()]), asks = await landList(), raw = await openAsks(), now = Date.now();
+    return { at: now, land: { running: landing, last: landLast, asks },
       tasks: await Promise.all(ts.map(async (t) => {
-      const g = columns(t, { terms: tm, prs: {} });
+      const g = columns(t, { terms: tm, prs: facts, waits: clock, declined, asks: raw, now });
       const gateOf = (x) => (x ? { kind: x.kind, text: x.text, at: x.at, headline: headline(x.text), links: gateLinks(x.text).map((l) => ({ label: l.label, href: safeHref(l.url) })).filter((l) => l.href), commands: gateCommands(x.text),
         ...(x.kind === "answer" ? { parts: answerParts(x.text) } : {}), ...(Array.isArray(x.questions) ? { questions: x.questions } : {}) } : null);
       const card = async (c) => {
         const words = c.id === "lead" ? null : await said(t.cwd, c.session);
         return { id: c.id, title: c.title, issue: c.issue ?? null, col: c.col, terminal: c.terminal ?? null, name: tm[c.terminal]?.name ?? null,
           now: words ? whyText(words, "") : "", lastAnswer: lastAnswer(c), note: c.note ?? null, pr: /^https:\/\//i.test(c.pr ?? "") ? c.pr : null,
-          gate: gateOf(c.gate), kind: askKind(c) };
+          gate: gateOf(c.gate), kind: askKind(c), line: waitLine(c, now) };
       };
       const lead = tm[t.lead?.terminal], leadSaid = await said(t.cwd, t.lead?.session);
       return { id: t.id, kind: t.kind ?? "lead", line: t.line, cwd: t.cwd, finish: t.finish || null, proposed: t.lead?.gate?.kind === "finish" ? t.lead.gate.text : null,
-        lands: landFor(t.line, asks).map((a) => a.id), lead: { terminal: t.lead?.terminal ?? null, name: lead?.name ?? null, state: leadState(lead), message: leadSaid ? fullText(leadSaid) : "" },
+        lands: landFor(t.line, asks, Object.values(g).flat()).map((a) => a.id), lead: { terminal: t.lead?.terminal ?? null, name: lead?.name ?? null, state: leadState(lead), message: leadSaid ? fullText(leadSaid) : "" },
         needs: await Promise.all(g.needs.map(card)), working: await Promise.all(g.working.map(card)),
-        rest: await Promise.all([...g.review, ...g.queued, ...g.done].map(card)) };
+        rest: await Promise.all([...g.queued, ...g.done].map(card)) };
     })) };
   }
 
@@ -143,6 +229,35 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
       // land.running and land.last report it. One landing at a time; Decline only holds an ask still waiting for the owner.
       if (req.method === "POST" && url.pathname === "/api/land") {
         const b = await body(req);
+        // Land or Decline on a card only the owner may land (kuchbhi#1474): the landing ask the lead would raise, then the same chain
+        if (b && (b.task !== undefined || b.card !== undefined)) {
+          const k = cardOf(b), text = String(b.text ?? "").trim().slice(0, 4000);
+          if (!k || !["land", "decline"].includes(b.action)) return send(res, 400, { error: "the phone cannot do that" });
+          if (b.action === "decline" && !text) return send(res, 400, { error: "write why, then Decline" });
+          if (landing) return send(res, 409, { error: "a landing is already running" });
+          // taken before anything is awaited, so Land and Decline on a card never run at once
+          const id = `${k.task}/${k.card}`; landing = id;
+          let bg = false;
+          try {
+            await first;
+            const t = (await tasks()).find((x) => x.id === k.task), c = t?.cards.find((x) => x.id === k.card);
+            if (!c) return send(res, 404, { error: "no such card in an open task" });
+            if (!columns(t, { terms: await terms(), prs: facts, waits: clock, declined, asks: await openAsks() }).needs.some((x) => x.id === c.id && x.col === "land"))
+              return send(res, 409, { error: "this card's PR is not one only you may land; its lead or its CI has it" });
+            const opts = { exec: (cmd, args) => run(cmd, args, env), hook, cwd: home };
+            if (b.action === "decline") {
+              const out = await landCard(t, c, facts[c.pr], { ...opts, hold: text });
+              // the card now waits on its session to act on the reason, until its PR gets a new head
+              // through the file's adds, like the desk's: a pass running now overwrites its own copy of the Declines, not the file
+              if (out.ok) { const d = { pr: c.pr, head: facts[c.pr].head, reason: text, at: new Date().toISOString() }; declined[id] = d; await edit((f) => ({ ...f, adds: { ...f.adds, [id]: d } })); }
+              return send(res, out.ok ? 200 : 409, out.ok ? { ok: true, msg: out.msg } : { error: out.msg });
+            }
+            bg = true; landLast = null; landCache = null;
+            landCard(t, c, facts[c.pr], opts).catch((e) => ({ ok: false, msg: `not landed: ${e?.message ?? e}` }))
+              .then((out) => { landLast = { id, title: c.title, ok: out.ok, msg: out.msg, at: Date.now() }; landing = null; landCache = null; delete prRead[c.pr]; watch(); });
+            return send(res, 202, { ok: true, msg: "landing" });
+          } finally { if (!bg) landing = null; }
+        }
         if (!b || typeof b.id !== "string" || !b.id) return send(res, 400, { error: "the phone cannot do that" });
         if (landing) return send(res, 409, { error: "a landing is already running" });
         landing = b.id; landCache = null;
@@ -191,7 +306,9 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
   // its failures go to this server's log, as each step's first error line
   run("work", ["ask", "tick"], env, Math.max(tickMs - 10_000, 1_000)); // at start too: a restart never delays it by a whole interval
   const tick = setInterval(async () => { const r = await run("work", ["ask", "tick"], env, Math.max(tickMs - 10_000, 1_000)); if (r.code || r.stderr.trim()) console.error(`ask tick (exit ${r.code}): ${r.stderr.trim()}`); }, tickMs);
-  srv.on("close", () => clearInterval(tick));
+  const watching = setInterval(watch, watchMs);
+  srv.on("close", () => { clearInterval(tick); clearInterval(watching); });
+  srv.watch = watch;
   return srv;
 }
 

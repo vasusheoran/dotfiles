@@ -24,6 +24,11 @@ export function actArgs(b) {
   return null;
 }
 
+// the task and card of a Land or Decline on a card (kuchbhi#1474), or null: never the lead, never a malformed id
+export function cardOf(b) {
+  return TASK.test(b?.task ?? "") && /^c\d{1,4}$/.test(b?.card ?? "") ? { task: b.task, card: b.card } : null;
+}
+
 // the real path of a file inside one of the roots, or null: links are followed first, then checked
 export function safeFile(p, roots) {
   if (typeof p !== "string" || !isAbsolute(p)) return null;
