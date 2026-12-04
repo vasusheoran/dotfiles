@@ -50,15 +50,17 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
   const LAND_MS = 30_000, hook = join(home, "workspace/vasu/homelab/scripts/claude-global/merge-green.sh");
   let landCache = null, landing = null, landLast = null;
   const readLand = async () => {
-    const r = await run("work", ["ask", "open", "--kind", "merge"], env); let asks = [];
+    const r = await run("work", ["ask", "open", "--kind", "merge"], env); let asks = null;
     try { asks = JSON.parse(r.stdout); } catch {}
+    // ok: the asks were read; an empty list from a failed read must not end anything
+    const ok = r.code === 0 && Array.isArray(asks);
     if (!Array.isArray(asks)) asks = [];
     const views = {};
     await Promise.all([...new Set(asks.flatMap((a) => a.prs.map((p) => `${p.repo}#${p.pr}`)))].map(async (ref) => {
       const [repo, n] = ref.split("#"), v = await run("gh", ["pr", "view", n, "-R", repo, "--json", "state,headRefOid,statusCheckRollup"], env);
       try { if (v.code === 0) views[ref] = JSON.parse(v.stdout); } catch {}
     }));
-    return { asks, views };
+    return { asks, views, ok };
   };
   // the data itself, never the cache: a Land clears the cache while a read is out
   const landData = async () => {
@@ -101,7 +103,8 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
   };
   // a save takes in what was added meanwhile: Declines (adds) and what the desk told while this server was down (toldAdds)
   const save = (at) => edit((f) => {
-    Object.assign(declined, f.adds ?? {}); Object.assign(records, f.recordAdds ?? {}); clock = takeTold(clock, f.toldAdds);
+    Object.assign(declined, f.adds ?? {}); clock = takeTold(clock, f.toldAdds);
+    for (const [ref, r] of Object.entries(f.recordAdds ?? {})) if (!(ended[ref] >= r.at)) records[ref] = r;
     return { at, prs: facts, runs, clock, cols: prevCols, declined, records };
   });
   // the time a pass starts, so a long pass never reads as a stopped server to the desk
@@ -135,19 +138,23 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
   };
   // each PR waiting on the lead's review record: once `work merge-ok check` finds the record, the landing chain runs again, through
   // the hook as always; a wait whose ask is gone, landed or held ends
-  const landRecorded = async (asks) => {
+  const landRecorded = async ({ asks, ok }) => {
     for (const [ref, r] of Object.entries(records)) {
       const a = asks.find((x) => x.id === r.ask), p = a?.prs.find((x) => `${x.repo}#${x.pr}` === ref);
-      if (!p || p.progress === "landed" || p.key === "b" || p.head !== r.head) { delete records[ref]; continue; }
-      if (landing || (await run("work", ["merge-ok", "check", r.repo, String(r.pr), r.head], env)).code !== 0) continue;
+      if (ok && (!p || p.progress === "landed" || p.key === "b" || p.head !== r.head)) { gone(ref); continue; }
+      // only an ask the owner approved: land() answers a waiting ask itself, which here would be an approval nobody gave
+      if (a?.state !== "approved" || landing || (await run("work", ["merge-ok", "check", r.repo, String(r.pr), r.head], env)).code !== 0) continue;
       landing = a.id;
       try {
         const out = await land(a, { [ref]: { state: "OPEN", headRefOid: r.head } }, { exec: (cmd, args) => run(cmd, args, env), hook, cwd: home });
         landLast = { id: a.id, title: a.title, ok: out.ok, msg: out.msg, at: Date.now() };
-        if (!out.record) delete records[ref];
+        if (!out.record) gone(ref);
       } finally { landing = null; landCache = null; }
     }
   };
+  // a record wait that ended: a save skips an add for it from before it ended, so it is not taken in and landed again
+  const ended = {};
+  const gone = (ref) => { delete records[ref]; ended[ref] = new Date().toISOString(); };
   // a Land the hook refused only for the lead's review record: kept, through the file like a Decline, so a pass running now keeps it
   const waitRecord = async (a, rec) => {
     const r = { ask: a.id, repo: rec.repo, pr: rec.pr, head: rec.head, at: new Date().toISOString() };
@@ -156,7 +163,7 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
   const openAsks = async () => (await landData()).asks;
   const pass = async () => {
     await stamp();
-    const [ts, tm, asks] = await Promise.all([tasks(), terms(), openAsks()]), got = {};
+    const [ts, tm, landed] = await Promise.all([tasks(), terms(), landData()]), asks = landed.asks, got = {};
     const urls = [...new Set(ts.flatMap((t) => t.cards.filter((c) => /^https:\/\/github\.com\//.test(c.pr ?? "") && c.state !== "done" && c.state !== "parked").map((c) => c.pr)))];
     await Promise.all(urls.map(async (u) => { const f = await prFacts(u); if (f) got[u] = f; }));
     // the runs cards are kept open for (task card wait), read like the PRs; a finished run is never read again
@@ -167,8 +174,9 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
     const ran = {}, waits = Object.values(newest);
     await Promise.all(waits.map(async (w) => { const f = await runFacts(w.url, w); if (f) ran[w.url] = f; }));
     const at = new Date().toISOString();
-    Object.assign(declined, readFile().adds ?? {}); Object.assign(records, readFile().recordAdds ?? {}); clock = takeTold(clock, readFile().toldAdds);
-    await landRecorded(asks);
+    Object.assign(declined, readFile().adds ?? {}); clock = takeTold(clock, readFile().toldAdds);
+    for (const [ref, r] of Object.entries(readFile().recordAdds ?? {})) if (!(ended[ref] >= r.at)) records[ref] = r;
+    await landRecorded(landed);
     const r = boardClock({ tasks: ts, terms: tm, prs: got, prev: clock, prevCols, declined, asks, runs: ran, at });
     // the lead's review record: its entries join the clock, its wakes the others
     const rc = recordClock({ records, asks, tasks: ts, terms: tm, prev: clock, at });
