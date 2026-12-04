@@ -38,6 +38,7 @@ before(async () => {
   writeFileSync(join(ws, "page.html"), "<script>fetch('/api/act')</script>"); writeFileSync(join(ws, "locked.txt"), "x"); chmodSync(join(ws, "locked.txt"), 0);
   const fake = (name, body) => { writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> "${log}"\n${body}\n`); chmodSync(join(bin, name), 0o755); };
   fake("work", `[ "$1" = pr-customer ] && { [ "$3" = 34 ]; exit $?; }
+[ "$1 $2" = "merge-ok check" ] && { [ -f "${join(dir, "record")}" ]; exit $?; }
 [ "$1 $2" = "task send" ] && [ -f "${join(dir, "sendfail")}" ] && exit 1
 [ "$1 $2 $4" = "task send lead" ] && [ -f "${join(dir, "slowsend")}" ] && sleep 1
 [ "$1 $2" = "task ls" ] && [ -f "${join(dir, "slowls")}" ] && sleep 1
@@ -48,7 +49,7 @@ case "$1 $2" in "task ls") cat "${join(dir, "tasks.json")}";; "ask open") cat "$
   writeFileSync(join(dir, "asks.json"), JSON.stringify(ASKS));
   writeFileSync(join(dir, "pr.json"), JSON.stringify({ state: "OPEN", headRefOid: H, statusCheckRollup: [{ conclusion: "SUCCESS" }] }));
   const hook = join(dir, "workspace/vasu/homelab/scripts/claude-global"); mkdirSync(hook, { recursive: true });
-  writeFileSync(join(hook, "merge-green.sh"), `n=$(sed -n 's/.*pr merge \\([0-9]*\\).*/\\1/p'); echo "hook" >> "${log}"; if [ -f "${dir}/verdict-$n.json" ] && [ ! -f "${dir}/approved" ]; then cat "${dir}/verdict-$n.json"; else cat "${join(dir, "verdict.json")}"; fi\n`);
+  writeFileSync(join(hook, "merge-green.sh"), `n=$(sed -n 's/.*pr merge \\([0-9]*\\).*/\\1/p'); echo "hook" >> "${log}"; if [ -f "${dir}/norec-$n.json" ] && [ ! -f "${dir}/record" ]; then cat "${dir}/norec-$n.json"; elif [ -f "${dir}/verdict-$n.json" ] && [ ! -f "${dir}/approved" ]; then cat "${dir}/verdict-$n.json"; else cat "${join(dir, "verdict.json")}"; fi\n`);
   mkdirSync(join(dir, "prs")); mkdirSync(join(dir, "handoffs", "tasks"), { recursive: true }); mkdirSync(join(dir, "runs"));
   writeFileSync(join(dir, "runs", "501.json"), JSON.stringify({ status: "in_progress", conclusion: "" }));
   writeFileSync(join(dir, "runs", "502.json"), JSON.stringify({ status: "completed", conclusion: "success" }));
@@ -557,4 +558,30 @@ test("GitHub unreachable at start: a run read before keeps its result, and nobod
     assert.deepEqual(readFileSync(log, "utf8").split("\n").filter((l) => l.startsWith("work task send rollout lead")), []);
     assert.equal(readClock().clock["rollout/c2"].why, "ran");
   } finally { s2.close(); rmSync(join(dir, "rundown"), { force: true }); }
+});
+
+// Land refused only for the lead's review record (Epic 11 #1496): the board waits on the lead, then lands it itself
+test("Land refused for want of the lead's review record waits on the lead, wakes it once, and lands once the record exists", async () => {
+  const cookie = await login(); rmSync(clockFile(), { force: true }); writeFileSync(log, "");
+  writeFileSync(join(dir, "norec-7.json"), verdict("deny", `refused: no merge-ok record for PR #7 at ${H}. After verify, run: work merge-ok write o/r 7 --head ${H} --verify <line> --verifier met --review ok.`));
+  try {
+    assert.equal((await post("/api/land", { id: "a-9", action: "land" }, { cookie })).status, 202);
+    const last = await landed(cookie);
+    assert.deepEqual([last.ok, last.msg], [false, "o/r#7: waiting on the lead's review record"]);
+    assert.doesNotMatch(readFileSync(log, "utf8"), /--state failed/);
+    assert.equal((readClock().records?.["o/r#7"] ?? readClock().recordAdds?.["o/r#7"]).head, H, "kept in the clock file");
+    writeFileSync(log, ""); await srv.watch(); await srv.watch();
+    const sent = readFileSync(log, "utf8").split("\n").filter((l) => l.includes("Write the review record"));
+    assert.deepEqual(sent, [`work task send device-apps lead Board: Write the review record for o/r#7 at ${H} after a fresh review: work merge-ok write o/r 7 --head ${H} --verify <line> --verifier met --review ok. The owner's Merge is already recorded; the board lands it once the record exists.`]);
+    assert.match(readFileSync(log, "utf8"), new RegExp(`^work merge-ok check o/r 7 ${H}$`, "m"));
+    const s = await (await fetch(base + "/api/state", { headers: { cookie } })).json(), a = s.land.asks.find((x) => x.id === "a-9"), t = s.tasks[0];
+    assert.deepEqual([a.prs[0].status, a.prs[0].why, a.record], ["record", "Waiting on the lead's review record", true]);
+    assert.deepEqual([t.lands.includes("a-9"), t.landsWorking], [false, ["a-9"]], "in Working, not Needs you, while the lead has it");
+    writeFileSync(join(dir, "record"), ""); writeFileSync(log, "");
+    await srv.watch();
+    const calls = readFileSync(log, "utf8");
+    assert.match(calls, /^hook$/m, "still through the hook");
+    assert.match(calls, new RegExp(`^gh pr merge 7 --squash --match-head-commit ${H} -R o/r --delete-branch$`, "m"));
+    assert.equal(readClock().records?.["o/r#7"], undefined);
+  } finally { for (const f of ["norec-7.json", "record", "approved"]) rmSync(join(dir, f), { force: true }); }
 });
