@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, wakeLine, COLUMNS, checksState, landWho, waitLine, boardClock, landCard, prRef, taskEpic, STUCK_MS, declineArgs, CI_MS, clockStale, wakeBackoff, deskPrs, takeTold, fileAddArgs, runRef, runDue, runRecord, recordRefusal, recordClock } from "./lib.js";
+import { stuckStatus, column, taskBadge, lastAssistantText, whyText, logPath, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, wakeLine, COLUMNS, checksState, landWho, waitLine, boardClock, landCard, prRef, taskEpic, STUCK_MS, declineArgs, CI_MS, clockStale, wakeBackoff, deskPrs, takeTold, fileAddArgs, runRef, runDue, runRecord, recordRefusal, recordClock } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -1331,4 +1331,11 @@ test("the task's lead is told once to write the record, with the exact command, 
   assert.deepEqual(recordClock({ records: rec, asks, tasks, terms: { "t-lead": live("idle") }, prev: told, at: "2026-12-04T10:05:00Z" }).wake, [], "told once");
   assert.deepEqual(recordClock({ records: rec, asks, tasks, terms: { "t-lead": live("working") }, prev: {}, at: "2026-12-04T10:00:00Z" }).wake, [], "a busy lead");
   assert.deepEqual(recordClock({ records: {}, asks, tasks, terms: {}, prev: told, at: "2026-12-04T10:05:00Z" }).clock, {}, "no record wait, no entry");
+});
+
+test("Status on a ⚠ Stuck card asks its lead about that card, in 3 short lines", () => {
+  const s = stuckStatus({ id: "c7", title: "Classify shared hosts", line: "The lead was told 40 min ago and hasn't closed it." });
+  assert.match(s, /^Status on c7 \(Classify shared hosts\)\?/);
+  assert.match(s, /The board shows it ⚠ Stuck: The lead was told 40 min ago and hasn't closed it\./);
+  assert.match(s, /at most 3 short lines/);
 });
