@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, wakeLine, COLUMNS, checksState, landWho, waitLine, boardClock, landCard, prRef, taskEpic, STUCK_MS, declineArgs, CI_MS, clockStale, wakeBackoff, deskPrs, takeTold, fileAddArgs, runRef, runDue, runRecord } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, wakeLine, COLUMNS, checksState, landWho, waitLine, boardClock, landCard, prRef, taskEpic, STUCK_MS, declineArgs, CI_MS, clockStale, wakeBackoff, deskPrs, takeTold, fileAddArgs, runRef, runDue, runRecord, recordRefusal, recordClock } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -1277,4 +1277,58 @@ test("a failed run read keeps the last good read and its time, and only times th
   assert.deepEqual(runRecord(old, { status: "in_progress", conclusion: "" }, t("2026-12-04T10:01:00Z")), { at: t("2026-12-04T10:01:00Z"), f: { status: "in_progress", conclusion: "", at: t("2026-12-04T10:01:00Z") } });
   assert.equal(runDue(failed, w, t("2026-12-04T10:01:00Z")), false, "tried 30 seconds ago");
   assert.equal(runDue(failed, w, t("2026-12-04T10:01:31Z")), true, "a minute after the failed try");
+});
+
+// a landing ask the owner approved, refused only for want of the lead's review record (Epic 11 #1496, 4 Dec): the owner's Merge
+// stays, the lead is told once to write the record, and the board lands it itself once the record exists
+const NOREC = `refused: no merge-ok record for PR #7 at ${H}. After verify, the fresh verifier and review pass on that commit, run, alone in its own Bash call: work merge-ok write o/r 7 --head ${H} --verify <line> --verifier met --review ok.`;
+const hookExec = (why) => {
+  const calls = [];
+  const exec = async (cmd, args) => {
+    calls.push([cmd, ...args].join(" "));
+    if (cmd === "work") return { code: 0, stdout: "", stderr: "" };
+    if (cmd === "sh") return { code: 0, stdout: JSON.stringify({ hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: `merge-green: ${why}` } }), stderr: "" };
+    if (args[1] === "view") return { code: 0, stdout: JSON.stringify({ headRefOid: H, state: "OPEN" }), stderr: "" };
+    return { code: 1, stdout: "", stderr: "unexpected" };
+  };
+  return { calls, exec };
+};
+
+test("the hook's refusal for want of a review record is told apart from any other refusal", () => {
+  assert.deepEqual(recordRefusal(NOREC), { pr: 7, head: H });
+  assert.equal(recordRefusal("refused: not every check has passed"), null);
+});
+
+test("Land refused only for the review record keeps the owner's Merge and records no failure; it says it waits on the lead", async () => {
+  const f = hookExec(NOREC), out = await land(ask({ state: "approved" }), { "o/r#7": view() }, { exec: f.exec, hook: "/h.sh", cwd: "/home" });
+  assert.ok(!f.calls.some((c) => c.includes("--state failed")), "no failure recorded");
+  assert.ok(!f.calls.some((c) => c.includes("--key b")), "the owner's approval stays");
+  assert.deepEqual([out.ok, out.record], [false, { ref: "o/r#7", repo: "o/r", pr: 7, head: H }]);
+  assert.equal(out.msg, "o/r#7: waiting on the lead's review record");
+  const other = hookExec("refused: not every check on x has passed"), o2 = await land(ask({ state: "approved" }), { "o/r#7": view() }, { exec: other.exec, hook: "/h.sh", cwd: "/home" });
+  assert.ok(other.calls.some((c) => c.includes("--state failed --reason refused: not every check")), "any other refusal fails as before");
+  assert.equal(o2.record, undefined);
+});
+
+test("an ask waiting on the review record shows that, not a failure, and is ⚠ Stuck after 30 minutes on the clock", () => {
+  const rec = { "o/r#7": { ask: "a-1", repo: "o/r", pr: 7, head: H, at: "2026-12-04T10:00:00Z" } };
+  const v = landView(ask({ state: "approved" }), { "o/r#7": view() }, { records: rec, clock: {}, now: Date.parse("2026-12-04T10:10:00Z") });
+  assert.deepEqual([v.prs[0].status, v.prs[0].why, v.record, v.stuck, v.landable], ["record", "Waiting on the lead's review record", true, false, false]);
+  const clock = { "land:o/r#7": { why: "record", head: H, since: "2026-12-04T10:00:00Z", told: "2026-12-04T10:00:00Z" } };
+  const late = landView(ask({ state: "approved" }), { "o/r#7": view() }, { records: rec, clock, now: Date.parse("2026-12-04T10:30:00Z") });
+  assert.deepEqual([late.record, late.stuck, late.prs[0].why], [true, true, "The lead was told 30 min ago and hasn't written the review record."]);
+  const moved = landView(ask({ state: "approved" }), { "o/r#7": view() }, { records: { "o/r#7": { ...rec["o/r#7"], head: H2 } }, clock: {}, now: 0 });
+  assert.equal(moved.prs[0].status, "ready", "a record wait for another head does not count");
+});
+
+test("the task's lead is told once to write the record, with the exact command, and not while it is busy", () => {
+  const rec = { "o/r#7": { ask: "a-1", repo: "o/r", pr: 7, head: H, at: "2026-12-04T10:00:00Z" } };
+  const asks = [ask({ epic: "o/r#11", state: "approved" })], tasks = [{ id: "e11", line: "Epic 11 (o/r#11)", lead: { terminal: "t-lead" }, cards: [] }];
+  const r = recordClock({ records: rec, asks, tasks, terms: { "t-lead": live("idle") }, prev: {}, at: "2026-12-04T10:00:00Z" });
+  assert.deepEqual(r.wake, [{ task: "e11", keys: ["land:o/r#7"], text: `Board: Write the review record for o/r#7 at ${H} after a fresh review: work merge-ok write o/r 7 --head ${H} --verify <line> --verifier met --review ok. The owner's Merge is already recorded; the board lands it once the record exists.` }]);
+  assert.deepEqual(r.clock["land:o/r#7"], { why: "record", pr: "o/r#7", head: H, since: "2026-12-04T10:00:00Z", told: null, said: {} });
+  const told = { "land:o/r#7": toldAt(r.clock["land:o/r#7"], "2026-12-04T10:00:00Z") };
+  assert.deepEqual(recordClock({ records: rec, asks, tasks, terms: { "t-lead": live("idle") }, prev: told, at: "2026-12-04T10:05:00Z" }).wake, [], "told once");
+  assert.deepEqual(recordClock({ records: rec, asks, tasks, terms: { "t-lead": live("working") }, prev: {}, at: "2026-12-04T10:00:00Z" }).wake, [], "a busy lead");
+  assert.deepEqual(recordClock({ records: {}, asks, tasks, terms: {}, prev: told, at: "2026-12-04T10:05:00Z" }).clock, {}, "no record wait, no entry");
 });

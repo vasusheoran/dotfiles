@@ -158,7 +158,7 @@ function landRows() {
 
 // one landing ask: in Ready to land, or with its kind badge in its task's Needs you
 function landRow(a, need) {
-  return `<button class="card land" data-land="${esc(a.id)}">${need ? kindBadge("land", a.prs.length > 1 ? ` · ${a.prs.length} PRs` : "") : ""}<div class="ttl">${esc(a.title)}</div>
+  return `<button class="card land" data-land="${esc(a.id)}">${need ? (a.stuck ? kindBadge("stuck") : kindBadge("land", a.prs.length > 1 ? ` · ${a.prs.length} PRs` : "")) : ""}<div class="ttl">${esc(a.title)}</div>
     <div class="meta">${esc(a.prs.map((p) => `${p.ref} ${p.status}`).join(" · "))}</div>
     <div class="q">${a.landable ? "Ready: tap to land" : esc(a.prs.find((p) => !["ready", "landed", "held"].includes(p.status))?.why ?? "")}</div></button>`;
 }
@@ -192,8 +192,10 @@ function board(t) {
   const sec = (name, list, need) => (list.length ? `<div class="sec">${name} · ${list.length}</div>${list.map((c) => cardRow(c, need)).join("")}` : "");
   // Needs you also lists the landing asks for this task's epic, and keeps cards whose gate lands a PR
   const lands = (S.data?.land?.asks ?? []).filter((a) => (t.lands ?? []).includes(a.id)), n = lands.length + t.needs.length;
+  // an ask waiting on the lead's review record sits in Working until its 30 minutes are up
+  const lw = (S.data?.land?.asks ?? []).filter((a) => (t.landsWorking ?? []).includes(a.id)), w = lw.length + t.working.length;
   return `<main>${landRows()}${n ? `<div class="sec">Needs you · ${n}</div>${lands.map((a) => landRow(a, true)).join("")}${t.needs.map((c) => cardRow(c, true)).join("")}` : `<div class="sec">Nothing else needs you</div>`}
-    ${sec("Working", t.working)}${sec("The rest", t.rest)}</main>`;
+    ${w ? `<div class="sec">Working · ${w}</div>${lw.map((a) => landRow(a)).join("")}${t.working.map((c) => cardRow(c)).join("")}` : ""}${sec("The rest", t.rest)}</main>`;
 }
 
 function findIn(name) {

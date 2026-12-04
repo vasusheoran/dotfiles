@@ -528,12 +528,20 @@ function prStatus(p, v) {
   return ["ready", "checks passed"];
 }
 
-export function landView(ask, views) {
-  const prs = ask.prs.map((p) => { const ref = `${p.repo}#${p.pr}`, [status, why] = prStatus(p, views[ref]);
-    return { ref, repo: p.repo, pr: p.pr, url: `https://github.com/${p.repo}/pull/${p.pr}`, status, why }; });
+// records: PRs of approved asks that wait on the lead's review record ({ref: {ask, repo, pr, head, at}}); clock: the clock file's
+// entries, whose "land:<ref>" entry runs that wait's 30 minutes
+export function landView(ask, views, { records = {}, clock = {}, now = Date.now() } = {}) {
+  const prs = ask.prs.map((p) => {
+    const ref = `${p.repo}#${p.pr}`, base = prStatus(p, views[ref]), r = records[ref], e = clock[`land:${ref}`];
+    const waits = r?.head === p.head && !["landed", "held"].includes(base[0]);
+    const stuck = waits && e?.head === p.head && now - Date.parse(e.since) >= STUCK_MS;
+    const [status, why] = !waits ? base : ["record", stuck ? `The lead was told ${mins(e.told ?? e.since, now)} min ago and hasn't written the review record.` : "Waiting on the lead's review record"];
+    return { ref, repo: p.repo, pr: p.pr, url: `https://github.com/${p.repo}/pull/${p.pr}`, status, why, ...(stuck ? { stuck } : {}) }; });
   const left = prs.filter((p) => p.status !== "landed" && p.status !== "held");
   return { id: ask.id, epic: ask.epic ?? null, card: ask.card ?? null, title: ask.title, why: ask.why_you ?? "", ts: ask.ts, state: ask.state, after: ask.after_landing ?? [], prs,
     landable: left.length > 0 && left.every((p) => ["ready", "failed"].includes(p.status)),
+    // the board lands it itself once the lead's record exists: Working until its 30 minutes are up, then ⚠ Stuck in Needs you
+    record: left.length > 0 && left.some((p) => p.status === "record"), stuck: left.some((p) => p.stuck),
     // nothing left to land: the tick closes it within minutes, and the board stops showing it now
     settled: left.length === 0 };
 }
@@ -586,6 +594,31 @@ export const orphanLands = (tasks, asks) => asks.filter((a) => !tasks.some((t) =
 // the PRs Land lands, in the batch's order: not landed, not held
 export const landSteps = (ask, views) => ask.prs.filter((p) => !["landed", "held"].includes(prStatus(p, views[`${p.repo}#${p.pr}`])[0]));
 
+// the landing hook's refusal for want of the lead's review record (rule 7), as {pr, head}; null for any other refusal
+export function recordRefusal(why) {
+  const m = String(why ?? "").match(/no merge-ok record for PR #(\d+) at ([0-9a-f]{40})/);
+  return m ? { pr: Number(m[1]), head: m[2] } : null;
+}
+
+// the clock for PRs that wait on the lead's review record: one entry each ("land:<ref>"), kept while the record wait is for the same
+// head; the lead of the task that holds the ask is told once, when it can take a line
+export function recordClock({ records = {}, asks = [], tasks = [], terms = {}, prev = {}, at }) {
+  const clock = {}, wake = [], by = {};
+  for (const [ref, r] of Object.entries(records)) {
+    const k = `land:${ref}`, e = prev[k];
+    clock[k] = e?.head === r.head ? e : { why: "record", pr: ref, head: r.head, since: at, told: null, said: {} };
+    const a = asks.find((x) => x.id === r.ask), t = a && tasks.find((x) => askOf(x.line, x.cards, a));
+    if (t && !clock[k].told) (by[t.id] ??= { t, keys: [] }).keys.push(k);
+  }
+  for (const { t, keys } of Object.values(by)) {
+    if (!leadCanTake(terms[t.lead?.terminal])) continue;
+    const line = (k) => { const r = records[k.slice(5)], ref = k.slice(5);
+      return `Write the review record for ${ref} at ${r.head} after a fresh review: work merge-ok write ${r.repo} ${r.pr} --head ${r.head} --verify <line> --verifier met --review ok. The owner's Merge is already recorded; the board lands it once the record exists.`; };
+    wake.push({ task: t.id, keys, text: `Board: ${keys.map(line).join(" ")}` });
+  }
+  return { clock, wake };
+}
+
 // what the landing hook reads on stdin, for the one command the board will run
 export const hookInput = (repo, n, head, cwd) => JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Bash", cwd,
   tool_input: { command: `gh pr merge ${n} --squash --match-head-commit ${head} -R ${repo} --delete-branch` } });
@@ -621,6 +654,10 @@ export async function land(a, views, { exec, hook, cwd, say = () => {} }) {
     if (pr.headRefOid !== p.head) return fail("new commits since the ask; the lead has to ask again");
     const h = await exec("sh", ["-c", 'printf %s "$1" | bash "$2"', "sh", hookInput(p.repo, p.pr, pr.headRefOid, cwd), hook]).catch(() => null);
     const verdict = hookVerdict(h?.stdout ?? "");
+    // only the lead's review record is missing: the owner's Merge stays and nothing failed; the board lands it once the record exists
+    const rr = !verdict.ok && recordRefusal(verdict.why);
+    if (rr && rr.pr === Number(p.pr) && rr.head === pr.headRefOid)
+      return { ...done(false, `${ref}: waiting on the lead's review record`), record: { ref, repo: p.repo, pr: Number(p.pr), head: pr.headRefOid } };
     if (!verdict.ok) return fail(verdict.why);
     const m = await exec("gh", ["pr", "merge", String(p.pr), "--squash", "--match-head-commit", pr.headRefOid, "-R", p.repo, "--delete-branch"]).catch((e) => ({ code: 1, stderr: String(e) }));
     // a failed call whose PR GitHub shows merged anyway (someone else landed it) is a landing, not a failure
