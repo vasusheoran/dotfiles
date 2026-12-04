@@ -3,11 +3,43 @@
 
 // Nothing waits unseen (kuchbhi#1474): Working only while something runs (the session, its CI for up to 60 minutes, or the lead,
 // told and given 30 minutes); Needs you holds gates, prompts, PRs only the owner may land (land) and anything past its deadline (stuck).
-const URGENCY = ["needs", "land", "stuck", "working", "ci", "lead", "asked", "queued", "done", "parked"];
+const URGENCY = ["needs", "land", "stuck", "working", "ci", "run", "lead", "asked", "queued", "done", "parked"];
 export const COLUMNS = [["queued", "Queued"], ["working", "Working"], ["needs", "Needs you"], ["done", "Done"]];
-const INTO = { ci: "working", lead: "working", asked: "working", land: "needs", stuck: "needs", parked: "done" };
-export const STUCK_MS = 30 * 60_000, CI_MS = 60 * 60_000;
-const WAITS = ["ci", "lead", "asked", "land", "stuck"];
+const INTO = { ci: "working", run: "working", lead: "working", asked: "working", land: "needs", stuck: "needs", parked: "done" };
+export const STUCK_MS = 30 * 60_000, CI_MS = 60 * 60_000, RUN_MS = 3 * 3600_000;
+const WAITS = ["ci", "run", "lead", "asked", "land", "stuck"];
+
+// A card the lead keeps open for a run (`task card wait`: card.wait = {url, what, at}): held while the run is queued or in
+// progress (run), then the lead's with what finished and how (ran); a run it cannot read is the lead's with the clock (unread).
+// A wait older than 3 hours counts as finished. run = gh run view's {status, conclusion}, undefined when unread.
+export const runRef = (url) => { const m = String(url ?? "").match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/actions\/runs\/(\d+)/); return m ? { repo: m[1], id: m[2] } : null; };
+export function runWait(c, run, now = Date.now()) {
+  if (!c.wait) return null;
+  const at = { what: c.wait.what, url: c.wait.url };
+  if (run?.status === "completed") return { why: "ran", ...at, conclusion: run.conclusion || "no conclusion" };
+  if (now - Date.parse(c.wait.at) > RUN_MS) return { why: "ran", ...at, conclusion: "no result after 3 hours" };
+  return { why: run?.status ? "run" : "unread", ...at };
+}
+
+// a run read into the cache: a good read with its time (kept in the fact too, so a restart knows how old it is); a failed one keeps
+// the last good read and its time, and only notes when it tried
+export const runRecord = (prev, v, now = Date.now()) => v?.status ? { at: now, f: { status: v.status, conclusion: v.conclusion ?? "", at: now } }
+  : { ...prev, tried: now };
+
+// a run wait's identity in the clock: the run and when the lead set the wait (a rerun set again is a new wait), and for a finished
+// run its result (one that finishes after the 3-hour mark is told again, with what really happened)
+export const runHead = (c, r) => `${c.wait.url}@${c.wait.at}${r?.why === "ran" ? `#${r.conclusion}` : ""}`;
+
+// whether to read a run (cache = {at, f}): first for each wait (a cache from before it is a rerun's), then once a minute while it
+// runs, every 30 minutes after its 3 hours, never once it has finished or a day has passed
+export function runDue(cache, wait, now = Date.now()) {
+  const set = Date.parse(wait.at), age = now - set;
+  // a failed try times only the retry: once a minute
+  if (cache?.tried && now - cache.tried < 60_000) return false;
+  if (!cache || !(cache.at >= set)) return true;
+  if (cache.f?.status === "completed" || age > 24 * 3600_000) return false;
+  return now - cache.at >= (age > RUN_MS ? 30 * 60_000 : 60_000);
+}
 
 // what a card with nothing running waits on: its CI (ci), the owner (owner; asked: its landing ask is open), or the lead (failed,
 // green, unknown, stalled, declined: the owner held this head; preview: customers see it, so the lead's ask needs a preview link).
@@ -35,13 +67,16 @@ const askedFor = (c, pr, asks) => !!pr?.head && asks.some((a) => ["waiting", "ap
 
 // column(card, {term, pr, wait, held, asked, now}): term = the card's terminal from terminals() (null when gone), pr, held and asked
 // as waitOn, wait = its clock entry
-export function column(c, { term, pr, wait, held, asked, now = Date.now() } = {}) {
+export function column(c, { term, pr, wait, held, asked, run, now = Date.now() } = {}) {
   if (c.gate) return "needs";
   if (c.state === "done") return "done";
   if (c.state === "parked") return "parked";
   if (c.state === "queued" || (!c.terminal && !c.session)) return "queued";
   const alive = term && term.state === "live";
   if (alive && term.status === "blocked") return "needs";
+  // a run the lead keeps the card open for comes before its PR: a merged PR is not the end while the roll runs
+  const r = !(alive && term.status === "working") && runWait(c, run, now);
+  if (r) return r.why === "run" ? "run" : wait?.why === r.why && wait.head === runHead(c, r) && now - Date.parse(wait.since) >= STUCK_MS ? "stuck" : "lead";
   // a merged PR finishes the card only once its session stops working: a card can land one PR and start the next
   if ((typeof pr === "string" ? pr : pr?.state) === "MERGED" && !(alive && term.status === "working")) return "done";
   if (alive && term.status === "working") return "working";
@@ -57,20 +92,21 @@ export function column(c, { term, pr, wait, held, asked, now = Date.now() } = {}
 export function taskBadge(cols) {
   if (!cols.length) return "empty";
   if (cols.some((c) => ["needs", "land", "stuck"].includes(c))) return "needs";
-  return cols.some((c) => ["working", "ci", "lead", "asked", "queued"].includes(c)) ? "working" : "done";
+  return cols.some((c) => ["working", "ci", "run", "lead", "asked", "queued"].includes(c)) ? "working" : "done";
 }
 
 // columns(task, {terms, prs, waits, declined, asks, now}): cards grouped by column, each with its col, and for a waiting card why,
 // its clock entry (waits: the web server's clock, keyed "<task>/<card>") and its checks. asks = the open landing asks.
 // The lead's own gate shows as a Needs-you card with id "lead".
-export function columns(task, { terms = {}, prs = {}, waits = {}, declined = {}, asks = [], now = Date.now() } = {}) {
+export function columns(task, { terms = {}, prs = {}, waits = {}, declined = {}, asks = [], runs = {}, now = Date.now() } = {}) {
   const g = Object.fromEntries(COLUMNS.map(([k]) => [k, []]));
   for (const c of task.cards ?? []) {
     const pr = c.pr ? prs[c.pr] : undefined, wait = waits[`${task.id}/${c.id}`], held = declined[`${task.id}/${c.id}`];
     const asked = c.pr && typeof pr === "object" ? askedFor(c, pr, asks) : false;
-    const col = column(c, { term: c.terminal ? terms[c.terminal] ?? null : null, pr, wait, held, asked, now });
-    const why = keepGreen(waitOn(c, pr, held, asked), pr, wait);
-    const extra = WAITS.includes(col) ? { why, ...(wait ? { wait } : {}), ...(why === "declined" ? { held } : {}),
+    const term = c.terminal ? terms[c.terminal] ?? null : null, run = c.wait ? runs[c.wait.url] : undefined;
+    const col = column(c, { term, pr, wait, held, asked, run, now });
+    const r = WAITS.includes(col) ? runWait(c, run, now) : null, why = r?.why ?? keepGreen(waitOn(c, pr, held, asked), pr, wait);
+    const extra = WAITS.includes(col) ? { why, ...(wait ? { wait } : {}), ...(why === "declined" ? { held } : {}), ...(r ? { run: r } : {}),
       ...(pr?.total !== undefined ? { checks: { done: pr.done, total: pr.total } } : {}) } : {};
     g[INTO[col] ?? col].push({ ...c, col, ...extra });
   }
@@ -108,22 +144,26 @@ const WAKE = { green: ": its PR is green and yours to land. Land it.", failed: "
   stalled: " is idle with nothing to show. Check on it.", unknown: ": the board cannot read its PR checks. Look at the PR.", done: " is done.",
   preview: ": its PR is customer-facing. Raise its landing ask with a preview link.", declined: ": the owner declined its PR. See that the card acts on the reason.",
   ci: ": its PR checks have run for over 60 min. Look at them." };
-export const wakeLine = (id, title, why) => `${id} (${title})${WAKE[why] ?? ` is ${why}.`}`;
+// note: for a run, what finished and how (ran), or what the run is for (unread)
+export const wakeLine = (id, title, why, note) => `${id} (${title})${why === "ran" ? `: ${note}. Close the card or act on it.`
+  : why === "unread" ? `: the board cannot read the run for ${note}. Look at it.` : WAKE[why] ?? ` is ${why}.`}`;
 
 // The one clock (kuchbhi#1474), kept by the web server in a file next to the task files: per card that waits on the lead or on its
 // CI, why, its PR and head, since when, and which waits (why@head) the lead was told of (said). The lead hears of each once: a turn
 // of work or a prompt keeps the entry, its marks and its 30 minutes; a new reason or head starts a new clock; leaving for good drops it.
 // CI wakes the lead only once it passes its 60 minutes. A card that turns done is told once too (prevCols: the last look, from the file).
 // declined (the owner's Declines, keyed like the clock) is kept while its card's PR still has the declined head, or is not read yet.
-export function boardClock({ tasks, terms = {}, prs = {}, prev = {}, prevCols = null, declined = {}, asks = [], at }) {
+export function boardClock({ tasks, terms = {}, prs = {}, prev = {}, prevCols = null, declined = {}, asks = [], runs = {}, at }) {
   const cols = {}, clock = {}, wake = [], kept = {};
   for (const [k, d] of Object.entries(declined)) {
     const [tid, cid] = k.split("/"), c = tasks.find((t) => t.id === tid)?.cards.find((x) => x.id === cid);
     if (c?.pr === d.pr && (!prs[d.pr]?.head || prs[d.pr].head === d.head)) kept[k] = d;
   }
-  for (const t of tasks) for (const c of Object.values(columns(t, { terms, prs, declined: kept, asks })).flat()) {
+  for (const t of tasks) for (const c of Object.values(columns(t, { terms, prs, declined: kept, asks, runs, now: Date.parse(at) })).flat()) {
     if (c.id === "lead") continue;
-    const k = `${t.id}/${c.id}`, pr = c.pr ?? null, head = (c.pr && prs[c.pr]?.head) || null, f = c.pr ? prs[c.pr] : undefined;
+    // a run's wait is that run's, whatever the card's column now (a turn of work keeps it): see runHead
+    const rw = c.wait?.url ? runWait(c, runs[c.wait.url], Date.parse(at)) : null;
+    const k = `${t.id}/${c.id}`, pr = c.pr ?? null, head = rw ? runHead(c, rw) : (c.pr && prs[c.pr]?.head) || null, f = c.pr ? prs[c.pr] : undefined;
     // an entry written before entries kept a PR and head is this card's: it keeps its since and told, and gets them now
     const old = prev[k], e = old && !("pr" in old) ? { ...old, pr, head, said: old.said ?? (old.told ? { [`${old.why}@${head}`]: old.told } : {}) } : old;
     const same = e && e.pr === pr && e.head === head;
@@ -131,17 +171,18 @@ export function boardClock({ tasks, terms = {}, prs = {}, prev = {}, prevCols = 
     if (c.col === "lead" || c.col === "ci") {
       const why = same ? keepGreen(c.why, f, e) : c.why;
       const said = same ? e.said ?? {} : {};
-      clock[k] = same && e.why === why ? e : { why, pr, head, since: at, told: said[`${why}@${head}`] ?? null, said };
+      const note = why === "ran" ? `${c.run.what} finished: ${c.run.conclusion}` : why === "unread" ? c.run.what : null;
+      clock[k] = same && e.why === why ? e : { why, pr, head, since: at, told: said[`${why}@${head}`] ?? null, said, ...(note ? { note } : {}) };
     } else if ((c.col === "working" || (c.col === "needs" && !c.gate)) && same && e.why !== "done") clock[k] = e;
     else if (c.col === "done" && (e?.why === "done" || (prevCols && k in prevCols && prevCols[k] !== "done")))
       clock[k] = e?.why === "done" ? e : { why: "done", pr, head, since: at, told: null, said: {} };
   }
   // a card that works, waits at a prompt or holds a gate wakes nobody now
-  const due = (e) => !e.told && (e.why !== "ci" || Date.parse(at) - Date.parse(e.since) >= CI_MS) && !["working", "needs"].includes(cols[e.k]);
+  const due = (e) => !e.told && (e.why !== "ci" || Date.parse(at) - Date.parse(e.since) >= CI_MS) && !["working", "needs", "run"].includes(cols[e.k]);
   for (const t of tasks) {
     const keys = Object.keys(clock).filter((k) => k.startsWith(`${t.id}/`) && due({ ...clock[k], k }));
     if (!keys.length || !leadCanTake(terms[t.lead?.terminal])) continue;
-    const line = (k) => { const id = k.slice(t.id.length + 1); return wakeLine(id, t.cards.find((c) => c.id === id)?.title ?? id, clock[k].why); };
+    const line = (k) => { const id = k.slice(t.id.length + 1); return wakeLine(id, t.cards.find((c) => c.id === id)?.title ?? id, clock[k].why, clock[k].note); };
     wake.push({ task: t.id, keys, text: `Board: ${keys.map(line).join(" ")}` });
   }
   return { clock, cols, wake, declined: kept };
@@ -194,9 +235,10 @@ export const declineArgs = (file, key, d) => fileAddArgs(file, "adds", { [key]: 
 // a waiting card's line: what runs, or who it waits on and when they were told
 const mins = (iso, now) => Math.floor((now - Date.parse(iso)) / 60000);
 const LEAD_WAIT = { green: "Waiting on the lead to land", failed: "Checks failed, waiting on the lead", stalled: "Idle, waiting on the lead", unknown: "Checks unclear, waiting on the lead" };
-const STUCK_END = { green: "hasn't landed it.", failed: "the checks still fail.", stalled: "the card is still idle.", unknown: "nothing moved.",
+const STUCK_END = { ran: "the card is still open.", green: "hasn't landed it.", failed: "the checks still fail.", stalled: "the card is still idle.", unknown: "nothing moved.",
   declined: "the card has not acted on it.", preview: "hasn't raised the landing ask." };
 export function waitLine(c, now = Date.now()) {
+  if (c.col === "run") return `Waiting on ${c.run?.what} · run in progress`;
   if (c.col === "ci") return c.checks?.total ? `CI running · ${c.checks.done} of ${c.checks.total} checks done` : "CI running";
   if (c.col === "land") return "Only you may land it: the landing hook protects it";
   if (c.col === "asked") return "Its landing ask waits on you in Needs you";
@@ -205,8 +247,11 @@ export function waitLine(c, now = Date.now()) {
   if (c.col !== "lead") return "";
   if (c.why === "declined") return `Declined: ${c.held?.reason ?? "no reason given"}, waiting on the card`;
   if (c.why === "preview") return "Needs a preview link: the lead raises the landing ask";
-  const told = c.wait?.told, m = told ? mins(told, now) : null;
-  return `${LEAD_WAIT[c.why] ?? "Waiting on the lead"}${!c.wait ? "" : !told ? ", not told yet: it is busy" : m < 1 ? ", told just now" : `, told ${m} min ago`}`;
+  // c.wait is the clock entry when it has a since; a card's own run wait (task card wait) has none
+  const e = c.wait?.since ? c.wait : null, told = e?.told, m = told ? mins(told, now) : null;
+  const lead = c.why === "ran" ? `${c.run?.what} finished: ${c.run?.conclusion}, waiting on the lead`
+    : c.why === "unread" ? `Cannot read the run for ${c.run?.what}, waiting on the lead` : LEAD_WAIT[c.why] ?? "Waiting on the lead";
+  return `${lead}${!e ? "" : !told ? ", not told yet: it is busy" : m < 1 ? ", told just now" : `, told ${m} min ago`}`;
 }
 
 export function cliArgv(args) { return ["work", ["task", ...args]]; }

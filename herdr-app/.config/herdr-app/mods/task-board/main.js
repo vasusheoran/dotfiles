@@ -8,7 +8,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, openOverlay, nextCommand, notify, theme, home } from "herdr";
-import { declineArgs, fileAddArgs, boardClock, markTold, wakeBackoff, clockStale, deskPrs, checksState, COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, cliArgv, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, waitLine, landCard } from "./lib.js";
+import { declineArgs, fileAddArgs, boardClock, markTold, wakeBackoff, clockStale, deskPrs, checksState, runRef, runDue, runRecord, COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, cliArgv, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, waitLine, landCard } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, WHY_MS = 20_000, MCP_MS = 120_000, LAND_MS = 30_000;
@@ -83,7 +83,7 @@ export default class TaskBoard extends View {
     this.makeBoxes();
     this.readMcp(cx);
     this.readLand(cx);
-    await Promise.all([this.readPrs(), this.readWhy(), this.readWaits()]);
+    await Promise.all([this.readPrs(), this.readWhy(), this.readWaits(), this.readRuns()]);
     this.keepClock();
     cx.notify();
   }
@@ -186,6 +186,25 @@ export default class TaskBoard extends View {
 
   fresh() { return !clockStale(this.waits, Date.now()); }
 
+  // the runs cards are kept open for (task card wait): from the fresh clock file, else read here once a minute (a finished one once)
+  async readRuns() {
+    if (this.fresh()) return;
+    const now = Date.now(), own = (this.runs ??= {});
+    const due = this.tasks.flatMap((t) => t.cards).filter((c) => c.wait?.url && c.state !== "done" && c.state !== "parked" && runDue(own[c.wait.url], c.wait, now)).map((c) => c.wait.url);
+    await Promise.all([...new Set(due)].map(async (u) => {
+      const ref = runRef(u), r = ref && await exec("gh", ["run", "view", ref.id, "-R", ref.repo, "--json", "status,conclusion"]).catch(() => null);
+      let v = null; try { if (r?.code === 0) v = JSON.parse(r.stdout); } catch {}
+      own[u] = runRecord(own[u], v, now);
+    }));
+  }
+  // a read from before a card's wait (a rerun set again) is no answer for it
+  runStates() {
+    if (this.fresh()) return this.waits?.runs ?? {};
+    const own = this.runs ?? {};
+    return Object.fromEntries(this.tasks.flatMap((t) => t.cards).filter((c) => c.wait?.url && own[c.wait.url]?.f && own[c.wait.url].at >= Date.parse(c.wait.at))
+      .map((c) => [c.wait.url, own[c.wait.url].f]));
+  }
+
   // the web server is not running (its clock file is stale): the desk keeps the clock from where the file left it and sends the
   // lead's wakes, each failed one after its backoff; once the file is fresh again, the server's clock is the only one
   keepClock() {
@@ -196,7 +215,7 @@ export default class TaskBoard extends View {
       this.own = null; return;
     }
     const at = new Date().toISOString(), own = (this.own ??= { clock: this.waits?.clock ?? {}, cols: this.waits?.cols ?? null, failed: {} });
-    const r = boardClock({ tasks: this.tasks, terms: this.terms(), prs: this.prStates(), prev: own.clock, prevCols: own.cols, declined: this.declined(), asks: this.land ?? [], at });
+    const r = boardClock({ tasks: this.tasks, terms: this.terms(), prs: this.prStates(), prev: own.clock, prevCols: own.cols, declined: this.declined(), asks: this.land ?? [], runs: this.runStates(), at });
     own.clock = r.clock; own.cols = r.cols;
     for (const w of r.wake) {
       if (own.failed[w.task]?.next > Date.now() || own.sending?.[w.task]) continue;
@@ -323,7 +342,7 @@ export default class TaskBoard extends View {
   terms() { return Object.fromEntries(terminals().map((t) => [t.address, { address: t.address, state: t.state, status: t.status }])); }
   // PR facts from the clock file win over the bare state read here; the bare state keeps Done working while the web server is down
   prStates() { return deskPrs(this.tasks, this.prs, this.waits, this.fresh()).prs; }
-  groups(t) { return columns(t, { terms: this.terms(), prs: this.prStates(), waits: (this.own ?? this.waits)?.clock ?? {}, declined: this.declined(), asks: this.land ?? [] }); }
+  groups(t) { return columns(t, { terms: this.terms(), prs: this.prStates(), waits: (this.own ?? this.waits)?.clock ?? {}, declined: this.declined(), asks: this.land ?? [], runs: this.runStates() }); }
 
   // the new-task box starts an ask that answers first (kuchbhi#1452); Start lead and Groom pass their line and start a lead
   start(cx, given) {
@@ -641,7 +660,7 @@ export default class TaskBoard extends View {
       .when(!!kind, (e) => e.child(h_flex().child(this.kindBadge(t, kind))))
       .child(sans(12, t.foreground, c.title).font_semibold().w_full().max_h(34).overflow_hidden())
       .when(kind === "command", (e) => e.child(sans(12, t.foreground, "Waiting at a prompt in its terminal, often a command to approve. Peek to answer it.").w_full()))
-      .when(!!line, (e) => e.child(sans(11, { ci: t.working, stuck: t.blocked, land: t.foreground }[c.col] ?? t.accent, line).w_full()))
+      .when(!!line, (e) => e.child(sans(11, { ci: t.working, run: t.working, stuck: t.blocked, land: t.foreground }[c.col] ?? t.accent, line).w_full()))
       .child(h_flex().w_full().gap(6).child(mono(10, t.dim, tag).flex_1().min_w(0).truncate()).when(c.col === "working", (e) => e.child(mono(10, t.dim, ago(c.created, Date.now())).flex_none())))
       .when(!!g && !!lastAnswer(c), (e) => e.child(sans(11, t.dim, lastAnswer(c)).w_full().truncate()))
       .when(!!g && kind !== "answer" && !ql, (e) => e.child(sans(12, t.foreground, `${g.kind}: ${open ? g.text : headline(g.text)}`).w_full()))
