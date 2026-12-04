@@ -8,7 +8,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, openOverlay, nextCommand, notify, theme, home } from "herdr";
-import { declineArgs, fileAddArgs, boardClock, markTold, wakeBackoff, clockStale, deskPrs, checksState, runRef, runDue, runRecord, COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, cliArgv, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, waitLine, landCard } from "./lib.js";
+import { declineArgs, fileAddArgs, boardClock, markTold, wakeBackoff, clockStale, deskPrs, checksState, runRef, runDue, runRecord, COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, cliArgv, stuckStatus, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, waitLine, landCard } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, WHY_MS = 20_000, MCP_MS = 120_000, LAND_MS = 30_000;
@@ -579,6 +579,8 @@ export default class TaskBoard extends View {
     cx.notify();
   }
 
+  stuckAsk(tk, c, cx) { (this.asked ??= {})[`${tk.id}/lead`] = Date.now(); this.act(["send", tk.id, "lead", stuckStatus(c)], `asked the lead about ${c.id}`, cx); }
+
   // a click selects like the keyboard does, and gives the board the keyboard so j/k and the action keys work at once
   select(id) { this.selId = id; this.h.focus(); }
 
@@ -601,7 +603,8 @@ export default class TaskBoard extends View {
       if (!c) { this.leadFolded = false; this.leadInput.focus(); }
       else if (gate && this.inputs?.[key]) this.inputs[key].focus();
       else if (c.session) { this.reply = { task: tk.id, card: c.id, question: false }; this.answer.focus(); }
-    } else if (a === "status" && !gate && (c ? c.session : tk.lead?.session)) {
+    } else if (a === "status" && c?.col === "stuck" && tk.lead?.session) this.stuckAsk(tk, c, cx);
+    else if (a === "status" && !gate && (c ? c.session : tk.lead?.session)) {
       (this.asked ??= {})[key] = Date.now(); this.act(["send", tk.id, who, STATUS_ASK], `asked ${who} for status`, cx);
     } else if (a === "open" && gate) { const l = gateLinks(gate.text)[0]; if (l) exec("open", [l.url]); }
   }
@@ -654,6 +657,7 @@ export default class TaskBoard extends View {
     if (c.col === "stuck") {
       if (tk.lead?.terminal) acts.push(this.btn(t, `${key}:peek`, "Peek lead", () => run("terminal.peek", { terminal: tk.lead.terminal }), true));
       acts.push(this.btn(t, `${key}:tell`, "Tell lead", () => { this.leadFolded = false; this.leadInput.focus(); }));
+      if (tk.lead?.session) acts.push(this.btn(t, `${key}:status`, "Status", (cx) => this.stuckAsk(tk, c, cx)));
     }
     if (owner && c.pr) acts.push(this.btn(t, `${key}:pr`, `↗ #${c.pr.split("/").pop()}`, () => exec("open", [c.pr])));
     if (c.terminal && !owner) acts.push(this.btn(t, `${key}:peek`, "Peek", () => run("terminal.peek", { terminal: c.terminal }), kind === "command"));

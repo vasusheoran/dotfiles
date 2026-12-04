@@ -143,7 +143,7 @@ function ownerDetail(t, c) {
       <div class="ln ${esc(c.col)} msg">${esc(c.line)}</div>${c.pr ? `<div class="links"><a class="lk" href="${esc(c.pr)}" target="_blank" rel="noopener">↗ ${esc(prNum(c))}</a></div>` : ""}</div>
     <textarea id="box" placeholder="${land ? "A reason, to Decline" : "Tell the lead something"}"></textarea>
     ${land ? `<div class="acts"><button class="btn" data-do="hold">Decline</button><button class="btn go" data-do="land">${armed ? "Tap again to land" : "Land"}</button></div>`
-      : `<div class="acts"><button class="btn" data-nav="lead">The lead</button><button class="btn pri" data-do="tell-lead">Tell lead</button></div>`}
+      : `<div class="acts"><button class="btn" data-nav="lead">The lead</button><button class="btn" data-do="stuck-status">Status</button><button class="btn pri" data-do="tell-lead">Tell lead</button></div>`}
     ${findIn(c.name)}</main>`;
 }
 
@@ -369,6 +369,7 @@ document.addEventListener("click", (e) => {
     if (S.landArm?.id === id && Date.now() - S.landArm.at < 3000) return landPost({ task: t.id, card: c.id, action: "land" });
     S.landArm = { id, at: Date.now() }; render(); return setTimeout(render, 3100);
   }
+  if (d.do === "stuck-status") return act({ action: "send", task: t.id, card: "lead", text: `Status on ${c.id} (${c.title})? The board shows it ⚠ Stuck: ${c.line} Reply in at most 3 short lines: why it is still open, what you are doing about it, what is next.` }, "Asked the lead", "stay");
   if (d.do === "status") return act({ action: "send", task: t.id, card: c.id, text: STATUS_ASK }, "Asked for status", "stay");
   if (d.do === "approve") return act({ action: "approve", task: t.id, card: c.id, at: c.gate.at, text }, c.gate.kind === "finish" ? "Approved: finish line agreed" : c.gate.kind === "answer" ? "Proceeding" : "Approved");
   // one question of a question gate: a tapped option, or what was typed for the first question that waits

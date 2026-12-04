@@ -569,6 +569,9 @@ export function answerParts(text) {
     details: dm ? s.slice(dm.index + dm[0].length).trim() : "" };
 }
 
+// Status on a ⚠ Stuck card goes to its lead, about that card: the lead is the one who left it
+export const stuckStatus = (c) => `Status on ${c.id} (${c.title})? The board shows it ⚠ Stuck: ${c.line ?? waitLine(c)} Reply in at most 3 short lines: why it is still open, what you are doing about it, what is next.`;
+
 // an ask whose answer has waited a day with no follow-up: the board closes it, and its answer stays in the archive.
 // A session still working (on a follow-up typed late) is left alone.
 export const askExpired = (t, now, term) => t?.kind === "ask" && t.lead?.gate?.kind === "answer" && term?.status !== "working"
