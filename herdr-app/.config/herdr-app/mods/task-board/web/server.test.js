@@ -22,6 +22,9 @@ const TASKS = [{ id: "device-apps", line: "Device apps (o/r#11)", cwd: ws, state
     { id: "c7", title: "Workflow lint", issue: "o/r#1442", state: "started", terminal: "t7", session: null, pr: "https://github.com/o/r/pull/32", decisions: [] },
     { id: "c8", title: "Fuzz step", issue: "o/r#1433", state: "started", terminal: "t8", session: null, pr: "https://github.com/o/r/pull/33", decisions: [] },
     { id: "c9", title: "Pricing copy", issue: "o/r#1450", state: "started", terminal: "t8", session: null, pr: "https://github.com/o/r/pull/34", decisions: [] }] },
+  { id: "rollout", line: "Rollout (o/r#20)", cwd: ws, state: "open", finish: "", lead: { terminal: "t1", session: null, gate: null, decisions: [] }, cards: [
+    { id: "c1", title: "Guard fix", issue: "o/r#21", state: "started", terminal: "t6", session: null, decisions: [], wait: { url: "https://github.com/o/r/actions/runs/501", what: "the prod roll", at: new Date().toISOString() } },
+    { id: "c2", title: "Pager rules", issue: "o/r#22", state: "started", terminal: "t7", session: null, decisions: [], wait: { url: "https://github.com/o/r/actions/runs/502", what: "the deploy", at: new Date().toISOString() } }] },
   { id: "why-totp", line: "why is TOTP failing?", kind: "ask", cwd: ws, state: "open", finish: "",
     lead: { terminal: null, session: null, gate: { kind: "answer", text: "Two seeds.\nRecommend: close this.\nDetails:\nVault paths differ", at: "z#1" }, decisions: [] }, cards: [] }];
 const H = "a".repeat(40), H3 = "c".repeat(40);
@@ -40,13 +43,15 @@ before(async () => {
 [ "$1 $2" = "task ls" ] && [ -f "${join(dir, "slowls")}" ] && sleep 1
 case "$1 $2" in "task ls") cat "${join(dir, "tasks.json")}";; "ask open") cat "${join(dir, "asks.json")}";; "ask pending") cat "${join(dir, "pending.jsonl")}";; "ask ask") echo a-50;; "ask answer") case "$*" in *"--key a"*) touch "${join(dir, "approved")}";; esac;; esac; exit 0`);
   fake("hc", `case "$1" in ls) [ -f "${join(dir, "leadbusy")}" ] && s=working || s=idle; echo '{"terminals":[{"address":"t1","name":"device-apps-lead","state":"live","status":"'$s'"},{"address":"t2","name":"device-apps-c2","state":"live","status":"working"},{"address":"t5","name":"device-apps-c5","state":"live","status":"blocked"},{"address":"t6","state":"live","status":"idle"},{"address":"t7","state":"live","status":"idle"},{"address":"t8","state":"live","status":"idle"}]}';; read) echo "screen of $2";; esac`);
-  fake("gh", `case "$1 $2" in "project item-list") cat "${join(dir, "items.json")}";; "api graphql") cat "${join(dir, "epics.json")}";; "pr view") [ -f "${join(dir, "ghdown")}" ] && exit 1; n=\${3##*/}; if [ -f "${join(dir, "prs")}/$n.json" ]; then cat "${join(dir, "prs")}/$n.json"; else cat "${join(dir, "pr.json")}"; fi;; "issue view") [ "$3" = 11 ] && printf %s '{"body":"Sort the categories.\\n\\nEnds when #12 is closed."}' || exit 1;; esac`);
+  fake("gh", `case "$1 $2" in "project item-list") cat "${join(dir, "items.json")}";; "api graphql") cat "${join(dir, "epics.json")}";; "run view") [ -f "${join(dir, "runs")}/$3.json" ] && cat "${join(dir, "runs")}/$3.json" || exit 1;; "pr view") [ -f "${join(dir, "ghdown")}" ] && exit 1; n=\${3##*/}; if [ -f "${join(dir, "prs")}/$n.json" ]; then cat "${join(dir, "prs")}/$n.json"; else cat "${join(dir, "pr.json")}"; fi;; "issue view") [ "$3" = 11 ] && printf %s '{"body":"Sort the categories.\\n\\nEnds when #12 is closed."}' || exit 1;; esac`);
   writeFileSync(join(dir, "pending.jsonl"), JSON.stringify({ card: "zakshahq/kuchbhi#12", title: "Which list first?", open: true }) + "\n");
   writeFileSync(join(dir, "asks.json"), JSON.stringify(ASKS));
   writeFileSync(join(dir, "pr.json"), JSON.stringify({ state: "OPEN", headRefOid: H, statusCheckRollup: [{ conclusion: "SUCCESS" }] }));
   const hook = join(dir, "workspace/vasu/homelab/scripts/claude-global"); mkdirSync(hook, { recursive: true });
   writeFileSync(join(hook, "merge-green.sh"), `n=$(sed -n 's/.*pr merge \\([0-9]*\\).*/\\1/p'); echo "hook" >> "${log}"; if [ -f "${dir}/verdict-$n.json" ] && [ ! -f "${dir}/approved" ]; then cat "${dir}/verdict-$n.json"; else cat "${join(dir, "verdict.json")}"; fi\n`);
-  mkdirSync(join(dir, "prs")); mkdirSync(join(dir, "handoffs", "tasks"), { recursive: true });
+  mkdirSync(join(dir, "prs")); mkdirSync(join(dir, "handoffs", "tasks"), { recursive: true }); mkdirSync(join(dir, "runs"));
+  writeFileSync(join(dir, "runs", "501.json"), JSON.stringify({ status: "in_progress", conclusion: "" }));
+  writeFileSync(join(dir, "runs", "502.json"), JSON.stringify({ status: "completed", conclusion: "success" }));
   writeFileSync(join(dir, "prs", "31.json"), JSON.stringify({ state: "OPEN", headRefOid: H3, statusCheckRollup: [{ conclusion: "SUCCESS" }, { conclusion: "", status: "IN_PROGRESS" }, { state: "PENDING" }] }));
   writeFileSync(join(dir, "prs", "32.json"), JSON.stringify({ state: "OPEN", headRefOid: H3, statusCheckRollup: [{ conclusion: "SUCCESS" }] }));
   writeFileSync(join(dir, "prs", "33.json"), JSON.stringify({ state: "OPEN", headRefOid: H3, statusCheckRollup: [{ conclusion: "SUCCESS" }] }));
@@ -505,4 +510,21 @@ test("the sign-in form has a fixed username beside the passphrase, so a password
   assert.match(form, /<input[^>]*autocomplete="username"[^>]*>/);
   assert.match(form, /<input[^>]*name="username"[^>]*value="task-board"[^>]*>|<input[^>]*value="task-board"[^>]*name="username"[^>]*>/);
   assert.match(form, /<input[^>]*type="password"[^>]*name="password"[^>]*autocomplete="current-password"[^>]*>/);
+});
+
+// a card the lead keeps open for a run (task card wait)
+test("a card waiting on a run in progress is held in Working with no wake; a finished run wakes the lead once with how it ended", async () => {
+  rmSync(clockFile(), { force: true }); writeFileSync(log, "");
+  const s1 = await quiet(), b = `http://127.0.0.1:${s1.address().port}`, h = { "content-type": "application/json", origin: `http://127.0.0.1:${s1.address().port}` };
+  try {
+    await s1.watch(); await s1.watch();
+    const lines = readFileSync(log, "utf8").split("\n");
+    assert.ok(lines.includes("gh run view 501 -R o/r --json status,conclusion"));
+    assert.deepEqual(lines.filter((l) => l.startsWith("work task send rollout lead ")), ["work task send rollout lead Board: c2 (Pager rules): the deploy finished: success. Close the card or act on it."]);
+    assert.equal(readClock().clock["rollout/c1"], undefined, "no clock while the run runs");
+    assert.equal(readClock().runs["https://github.com/o/r/actions/runs/501"].status, "in_progress", "the desk reads the runs from the file");
+    const ck = (await fetch(b + "/api/login", { method: "POST", headers: h, body: JSON.stringify({ pass: "open sesame" }) })).headers.get("set-cookie").split(";")[0];
+    const t = (await (await fetch(b + "/api/state", { headers: { cookie: ck } })).json()).tasks.find((x) => x.id === "rollout");
+    assert.deepEqual(t.working.map((c) => [c.id, c.col, c.line]), [["c1", "run", "Waiting on the prod roll · run in progress"], ["c2", "lead", "the deploy finished: success, waiting on the lead, told just now"]]);
+  } finally { s1.close(); }
 });
