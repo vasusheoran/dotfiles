@@ -21,6 +21,11 @@ export function runWait(c, run, now = Date.now()) {
   return { why: run?.status ? "run" : "unread", ...at };
 }
 
+// a run read into the cache: a good read with its time (kept in the fact too, so a restart knows how old it is); a failed one keeps
+// the last good read and its time, and only notes when it tried
+export const runRecord = (prev, v, now = Date.now()) => v?.status ? { at: now, f: { status: v.status, conclusion: v.conclusion ?? "", at: now } }
+  : { ...prev, tried: now };
+
 // a run wait's identity in the clock: the run and when the lead set the wait (a rerun set again is a new wait), and for a finished
 // run its result (one that finishes after the 3-hour mark is told again, with what really happened)
 export const runHead = (c, r) => `${c.wait.url}@${c.wait.at}${r?.why === "ran" ? `#${r.conclusion}` : ""}`;
@@ -29,7 +34,9 @@ export const runHead = (c, r) => `${c.wait.url}@${c.wait.at}${r?.why === "ran" ?
 // runs, every 30 minutes after its 3 hours, never once it has finished or a day has passed
 export function runDue(cache, wait, now = Date.now()) {
   const set = Date.parse(wait.at), age = now - set;
-  if (!cache || cache.at < set) return true;
+  // a failed try times only the retry: once a minute
+  if (cache?.tried && now - cache.tried < 60_000) return false;
+  if (!cache || !(cache.at >= set)) return true;
   if (cache.f?.status === "completed" || age > 24 * 3600_000) return false;
   return now - cache.at >= (age > RUN_MS ? 30 * 60_000 : 60_000);
 }

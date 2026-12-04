@@ -12,7 +12,7 @@ import { pipeline } from "node:stream";
 import { actArgs, cardOf, safeFile, hashPass, checkPass, Sessions, originOk, peerOk, clientAddr, safeHref } from "./guard.js";
 import { columns, gateLinks, gateCommands, headline, lastAnswer, leadState, lastActivity, whyText, fullText, logPath,
   nextLeads, stuckEpics, epicSubs, EPICS_QUERY, landView, land, leadOverview, bodyParts, askKind, landFor, answerParts,
-  checksState, landWho, hookInput, hookVerdict, prRef, boardClock, waitLine, landCard, markTold, wakeBackoff, takeTold, runRef, runDue } from "../lib.js";
+  checksState, landWho, hookInput, hookVerdict, prRef, boardClock, waitLine, landCard, markTold, wakeBackoff, takeTold, runRef, runDue, runRecord } from "../lib.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const TYPES = { ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -81,7 +81,8 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
   { const f = readFile(); clock = f.clock ?? {}; declined = f.declined ?? {}; prevCols = f.cols ?? null;
     // the last facts stand in until GitHub answers, so an unreadable GitHub at start moves no card and wakes nobody
     for (const [u, x] of Object.entries(f.prs ?? {})) prRead[u] = { at: 0, f: x };
-    for (const [u, x] of Object.entries(f.runs ?? {})) runRead[u] = { at: 0, f: x }; }
+    // each saved run fact keeps when it was read, so it still answers its wait while GitHub is unreachable at start
+    for (const [u, x] of Object.entries(f.runs ?? {})) runRead[u] = { at: x.at ?? 0, f: x }; }
   // the lock is a directory, as for the desk; one left by a crash is taken after 10 seconds
   const lock = async () => {
     for (let i = 0; ; i++) {
@@ -127,8 +128,9 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
     if (!ref || !runDue(x, wait)) return x?.at >= Date.parse(wait.at) ? x.f : undefined; // a read from before this wait is no answer
     const r = await run("gh", ["run", "view", ref.id, "-R", ref.repo, "--json", "status,conclusion"], env);
     let v = null; try { if (r.code === 0) v = JSON.parse(r.stdout); } catch {}
-    if (!v?.status) return x?.at >= Date.parse(wait.at) ? x.f : undefined; // unreadable: keep this wait's last read; none is an unread run, with the clock
-    runRead[url] = { at: Date.now(), f: { status: v.status, conclusion: v.conclusion ?? "" } }; return runRead[url].f;
+    // unreadable: this wait's last good read still answers; none is an unread run, with the clock
+    runRead[url] = runRecord(x, v);
+    return runRead[url].at >= Date.parse(wait.at) ? runRead[url].f : undefined;
   };
   const openAsks = async () => (await landData()).asks;
   const pass = async () => {
@@ -137,7 +139,11 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
     const urls = [...new Set(ts.flatMap((t) => t.cards.filter((c) => /^https:\/\/github\.com\//.test(c.pr ?? "") && c.state !== "done" && c.state !== "parked").map((c) => c.pr)))];
     await Promise.all(urls.map(async (u) => { const f = await prFacts(u); if (f) got[u] = f; }));
     // the runs cards are kept open for (task card wait), read like the PRs; a finished run is never read again
-    const ran = {}, waits = ts.flatMap((t) => t.cards.filter((c) => c.wait?.url && c.state !== "done" && c.state !== "parked").map((c) => c.wait));
+    // one read per run, for the newest wait on it
+    const newest = {};
+    for (const w of ts.flatMap((t) => t.cards.filter((c) => c.wait?.url && c.state !== "done" && c.state !== "parked").map((c) => c.wait)))
+      if (!newest[w.url] || w.at > newest[w.url].at) newest[w.url] = w;
+    const ran = {}, waits = Object.values(newest);
     await Promise.all(waits.map(async (w) => { const f = await runFacts(w.url, w); if (f) ran[w.url] = f; }));
     const at = new Date().toISOString();
     Object.assign(declined, readFile().adds ?? {}); clock = takeTold(clock, readFile().toldAdds);

@@ -43,7 +43,7 @@ before(async () => {
 [ "$1 $2" = "task ls" ] && [ -f "${join(dir, "slowls")}" ] && sleep 1
 case "$1 $2" in "task ls") cat "${join(dir, "tasks.json")}";; "ask open") cat "${join(dir, "asks.json")}";; "ask pending") cat "${join(dir, "pending.jsonl")}";; "ask ask") echo a-50;; "ask answer") case "$*" in *"--key a"*) touch "${join(dir, "approved")}";; esac;; esac; exit 0`);
   fake("hc", `case "$1" in ls) [ -f "${join(dir, "leadbusy")}" ] && s=working || s=idle; echo '{"terminals":[{"address":"t1","name":"device-apps-lead","state":"live","status":"'$s'"},{"address":"t2","name":"device-apps-c2","state":"live","status":"working"},{"address":"t5","name":"device-apps-c5","state":"live","status":"blocked"},{"address":"t6","state":"live","status":"idle"},{"address":"t7","state":"live","status":"idle"},{"address":"t8","state":"live","status":"idle"}]}';; read) echo "screen of $2";; esac`);
-  fake("gh", `case "$1 $2" in "project item-list") cat "${join(dir, "items.json")}";; "api graphql") cat "${join(dir, "epics.json")}";; "run view") [ -f "${join(dir, "runs")}/$3.json" ] && cat "${join(dir, "runs")}/$3.json" || exit 1;; "pr view") [ -f "${join(dir, "ghdown")}" ] && exit 1; n=\${3##*/}; if [ -f "${join(dir, "prs")}/$n.json" ]; then cat "${join(dir, "prs")}/$n.json"; else cat "${join(dir, "pr.json")}"; fi;; "issue view") [ "$3" = 11 ] && printf %s '{"body":"Sort the categories.\\n\\nEnds when #12 is closed."}' || exit 1;; esac`);
+  fake("gh", `case "$1 $2" in "project item-list") cat "${join(dir, "items.json")}";; "api graphql") cat "${join(dir, "epics.json")}";; "run view") [ ! -f "${join(dir, "rundown")}" ] && [ -f "${join(dir, "runs")}/$3.json" ] && cat "${join(dir, "runs")}/$3.json" || exit 1;; "pr view") [ -f "${join(dir, "ghdown")}" ] && exit 1; n=\${3##*/}; if [ -f "${join(dir, "prs")}/$n.json" ]; then cat "${join(dir, "prs")}/$n.json"; else cat "${join(dir, "pr.json")}"; fi;; "issue view") [ "$3" = 11 ] && printf %s '{"body":"Sort the categories.\\n\\nEnds when #12 is closed."}' || exit 1;; esac`);
   writeFileSync(join(dir, "pending.jsonl"), JSON.stringify({ card: "zakshahq/kuchbhi#12", title: "Which list first?", open: true }) + "\n");
   writeFileSync(join(dir, "asks.json"), JSON.stringify(ASKS));
   writeFileSync(join(dir, "pr.json"), JSON.stringify({ state: "OPEN", headRefOid: H, statusCheckRollup: [{ conclusion: "SUCCESS" }] }));
@@ -545,4 +545,16 @@ test("card wait set again on the same run (a rerun) reads the run again instead 
   } finally {
     s1.close(); writeFileSync(join(dir, "tasks.json"), JSON.stringify(TASKS)); writeFileSync(join(dir, "runs", "502.json"), JSON.stringify({ status: "completed", conclusion: "success" }));
   }
+});
+
+test("GitHub unreachable at start: a run read before keeps its result, and nobody hears it cannot be read", async () => {
+  rmSync(clockFile(), { force: true });
+  const s1 = await quiet(); try { await s1.watch(); } finally { s1.close(); }
+  writeFileSync(log, ""); writeFileSync(join(dir, "rundown"), "");
+  const s2 = await quiet();
+  try {
+    await s2.watch();
+    assert.deepEqual(readFileSync(log, "utf8").split("\n").filter((l) => l.startsWith("work task send rollout lead")), []);
+    assert.equal(readClock().clock["rollout/c2"].why, "ran");
+  } finally { s2.close(); rmSync(join(dir, "rundown"), { force: true }); }
 });

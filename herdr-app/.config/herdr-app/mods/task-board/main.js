@@ -8,7 +8,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, openOverlay, nextCommand, notify, theme, home } from "herdr";
-import { declineArgs, fileAddArgs, boardClock, markTold, wakeBackoff, clockStale, deskPrs, checksState, runRef, runDue, COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, cliArgv, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, waitLine, landCard } from "./lib.js";
+import { declineArgs, fileAddArgs, boardClock, markTold, wakeBackoff, clockStale, deskPrs, checksState, runRef, runDue, runRecord, COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, cliArgv, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, waitLine, landCard } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, WHY_MS = 20_000, MCP_MS = 120_000, LAND_MS = 30_000;
@@ -194,7 +194,7 @@ export default class TaskBoard extends View {
     await Promise.all([...new Set(due)].map(async (u) => {
       const ref = runRef(u), r = ref && await exec("gh", ["run", "view", ref.id, "-R", ref.repo, "--json", "status,conclusion"]).catch(() => null);
       let v = null; try { if (r?.code === 0) v = JSON.parse(r.stdout); } catch {}
-      own[u] = v?.status ? { at: now, f: { status: v.status, conclusion: v.conclusion ?? "" } } : { ...own[u], at: now };
+      own[u] = runRecord(own[u], v, now);
     }));
   }
   // a read from before a card's wait (a rerun set again) is no answer for it

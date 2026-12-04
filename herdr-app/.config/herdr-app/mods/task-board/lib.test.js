@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, wakeLine, COLUMNS, checksState, landWho, waitLine, boardClock, landCard, prRef, taskEpic, STUCK_MS, declineArgs, CI_MS, clockStale, wakeBackoff, deskPrs, takeTold, fileAddArgs, runRef, runDue } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, wakeLine, COLUMNS, checksState, landWho, waitLine, boardClock, landCard, prRef, taskEpic, STUCK_MS, declineArgs, CI_MS, clockStale, wakeBackoff, deskPrs, takeTold, fileAddArgs, runRef, runDue, runRecord } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -1267,4 +1267,14 @@ test("a run that finishes after the 3-hour mark is told once more, with its real
   assert.deepEqual(b.wake.map((w) => w.text), ["Board: c1 (Fuzz): the prod roll finished: success. Close the card or act on it."]);
   const c = boardClock({ tasks: [late], terms: rterms(), runs: DONE, prev: tell(b, "2026-12-04T09:40:00Z"), prevCols: b.cols, at: "2026-12-04T09:50:00Z" });
   assert.deepEqual(c.wake, []);
+});
+
+test("a failed run read keeps the last good read and its time, and only times the retry", () => {
+  const w = { url: RUN, what: "x", at: "2026-12-04T10:00:00Z" }, t = (iso) => Date.parse(iso);
+  const old = { at: t("2026-12-04T09:00:00Z"), f: { status: "completed", conclusion: "success" } };
+  const failed = runRecord(old, null, t("2026-12-04T10:00:30Z"));
+  assert.deepEqual(failed, { ...old, tried: t("2026-12-04T10:00:30Z") }, "the old result keeps its old time, so it never answers the newer wait");
+  assert.deepEqual(runRecord(old, { status: "in_progress", conclusion: "" }, t("2026-12-04T10:01:00Z")), { at: t("2026-12-04T10:01:00Z"), f: { status: "in_progress", conclusion: "", at: t("2026-12-04T10:01:00Z") } });
+  assert.equal(runDue(failed, w, t("2026-12-04T10:01:00Z")), false, "tried 30 seconds ago");
+  assert.equal(runDue(failed, w, t("2026-12-04T10:01:31Z")), true, "a minute after the failed try");
 });
