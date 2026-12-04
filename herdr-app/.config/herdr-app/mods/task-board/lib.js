@@ -21,6 +21,19 @@ export function runWait(c, run, now = Date.now()) {
   return { why: run?.status ? "run" : "unread", ...at };
 }
 
+// a run wait's identity in the clock: the run and when the lead set the wait (a rerun set again is a new wait), and for a finished
+// run its result (one that finishes after the 3-hour mark is told again, with what really happened)
+export const runHead = (c, r) => `${c.wait.url}@${c.wait.at}${r?.why === "ran" ? `#${r.conclusion}` : ""}`;
+
+// whether to read a run (cache = {at, f}): first for each wait (a cache from before it is a rerun's), then once a minute while it
+// runs, every 30 minutes after its 3 hours, never once it has finished or a day has passed
+export function runDue(cache, wait, now = Date.now()) {
+  const set = Date.parse(wait.at), age = now - set;
+  if (!cache || cache.at < set) return true;
+  if (cache.f?.status === "completed" || age > 24 * 3600_000) return false;
+  return now - cache.at >= (age > RUN_MS ? 30 * 60_000 : 60_000);
+}
+
 // what a card with nothing running waits on: its CI (ci), the owner (owner; asked: its landing ask is open), or the lead (failed,
 // green, unknown, stalled, declined: the owner held this head; preview: customers see it, so the lead's ask needs a preview link).
 // pr = the PR's facts from the web server ({state, head, checks, who}), or a bare state string when only that was read;
@@ -56,7 +69,7 @@ export function column(c, { term, pr, wait, held, asked, run, now = Date.now() }
   if (alive && term.status === "blocked") return "needs";
   // a run the lead keeps the card open for comes before its PR: a merged PR is not the end while the roll runs
   const r = !(alive && term.status === "working") && runWait(c, run, now);
-  if (r) return r.why === "run" ? "run" : wait?.why === r.why && wait.head === r.url && now - Date.parse(wait.since) >= STUCK_MS ? "stuck" : "lead";
+  if (r) return r.why === "run" ? "run" : wait?.why === r.why && wait.head === runHead(c, r) && now - Date.parse(wait.since) >= STUCK_MS ? "stuck" : "lead";
   // a merged PR finishes the card only once its session stops working: a card can land one PR and start the next
   if ((typeof pr === "string" ? pr : pr?.state) === "MERGED" && !(alive && term.status === "working")) return "done";
   if (alive && term.status === "working") return "working";
@@ -141,8 +154,9 @@ export function boardClock({ tasks, terms = {}, prs = {}, prev = {}, prevCols = 
   }
   for (const t of tasks) for (const c of Object.values(columns(t, { terms, prs, declined: kept, asks, runs, now: Date.parse(at) })).flat()) {
     if (c.id === "lead") continue;
-    // a run's wait is that run's: a new run the lead waits on is a new wait
-    const k = `${t.id}/${c.id}`, pr = c.pr ?? null, head = c.run?.url ?? ((c.pr && prs[c.pr]?.head) || null), f = c.pr ? prs[c.pr] : undefined;
+    // a run's wait is that run's, whatever the card's column now (a turn of work keeps it): see runHead
+    const rw = c.wait?.url ? runWait(c, runs[c.wait.url], Date.parse(at)) : null;
+    const k = `${t.id}/${c.id}`, pr = c.pr ?? null, head = rw ? runHead(c, rw) : (c.pr && prs[c.pr]?.head) || null, f = c.pr ? prs[c.pr] : undefined;
     // an entry written before entries kept a PR and head is this card's: it keeps its since and told, and gets them now
     const old = prev[k], e = old && !("pr" in old) ? { ...old, pr, head, said: old.said ?? (old.told ? { [`${old.why}@${head}`]: old.told } : {}) } : old;
     const same = e && e.pr === pr && e.head === head;

@@ -528,3 +528,21 @@ test("a card waiting on a run in progress is held in Working with no wake; a fin
     assert.deepEqual(t.working.map((c) => [c.id, c.col, c.line]), [["c1", "run", "Waiting on the prod roll · run in progress"], ["c2", "lead", "the deploy finished: success, waiting on the lead, told just now"]]);
   } finally { s1.close(); }
 });
+
+test("card wait set again on the same run (a rerun) reads the run again instead of keeping its old result", async () => {
+  rmSync(clockFile(), { force: true });
+  const s1 = await quiet(), b = `http://127.0.0.1:${s1.address().port}`, h = { "content-type": "application/json", origin: `http://127.0.0.1:${s1.address().port}` };
+  try {
+    await s1.watch();
+    const ts = JSON.parse(readFileSync(join(dir, "tasks.json"), "utf8")), c2 = ts.find((t) => t.id === "rollout").cards[1];
+    c2.wait = { ...c2.wait, at: new Date(Date.now() + 1000).toISOString() };
+    writeFileSync(join(dir, "tasks.json"), JSON.stringify(ts)); writeFileSync(join(dir, "runs", "502.json"), JSON.stringify({ status: "in_progress", conclusion: "" }));
+    await new Promise((r) => setTimeout(r, 1100));
+    await s1.watch();
+    const ck = (await fetch(b + "/api/login", { method: "POST", headers: h, body: JSON.stringify({ pass: "open sesame" }) })).headers.get("set-cookie").split(";")[0];
+    const t = (await (await fetch(b + "/api/state", { headers: { cookie: ck } })).json()).tasks.find((x) => x.id === "rollout");
+    assert.equal(t.working.find((c) => c.id === "c2").col, "run");
+  } finally {
+    s1.close(); writeFileSync(join(dir, "tasks.json"), JSON.stringify(TASKS)); writeFileSync(join(dir, "runs", "502.json"), JSON.stringify({ status: "completed", conclusion: "success" }));
+  }
+});

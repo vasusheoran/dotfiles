@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { column, taskBadge, lastAssistantText, whyText, logPath, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, wakeLine, COLUMNS, checksState, landWho, waitLine, boardClock, landCard, prRef, taskEpic, STUCK_MS, declineArgs, CI_MS, clockStale, wakeBackoff, deskPrs, takeTold, fileAddArgs, runRef } from "./lib.js";
+import { column, taskBadge, lastAssistantText, whyText, logPath, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, wakeLine, COLUMNS, checksState, landWho, waitLine, boardClock, landCard, prRef, taskEpic, STUCK_MS, declineArgs, CI_MS, clockStale, wakeBackoff, deskPrs, takeTold, fileAddArgs, runRef, runDue } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -1223,4 +1223,48 @@ test("a run link names its repo and run id, for gh run view", () => {
   assert.deepEqual(runRef(RUN), { repo: "o/r", id: "99" });
   assert.deepEqual(runRef("https://github.com/o/r/actions/runs/99/job/5"), { repo: "o/r", id: "99" });
   assert.equal(runRef("https://example.com/x"), null);
+});
+
+// review of the run wait: a turn of work keeps the told mark, a rerun is a new wait, reads stop when they can, a late result is told
+const RT = () => ({ id: "t", lead: { terminal: "t-lead" }, cards: [{ ...waiting(), title: "Fuzz" }] });
+const rterms = (s = "idle") => ({ "t-lead": live("idle"), "t-9": live(s) });
+const DONE = { [RUN]: { status: "completed", conclusion: "success" } };
+const tell = (r, at) => Object.fromEntries(Object.entries(r.clock).map(([k, e]) => [k, toldAt(e, at)]));
+
+test("a turn of card work keeps the finished run's told mark: the lead hears it once", () => {
+  const a = boardClock({ tasks: [RT()], terms: rterms(), runs: DONE, at: "2026-12-04T10:20:00Z" });
+  assert.equal(a.wake.length, 1);
+  const b = boardClock({ tasks: [RT()], terms: rterms("working"), runs: DONE, prev: tell(a, "2026-12-04T10:20:00Z"), prevCols: a.cols, at: "2026-12-04T10:25:00Z" });
+  assert.ok(b.clock["t/c1"], "kept while the card works");
+  const c = boardClock({ tasks: [RT()], terms: rterms(), runs: DONE, prev: b.clock, prevCols: b.cols, at: "2026-12-04T10:30:00Z" });
+  assert.deepEqual(c.wake, []);
+});
+
+test("card wait again on the same run (a rerun) is a new wait: a new clock and a new wake", () => {
+  const a = boardClock({ tasks: [RT()], terms: rterms(), runs: DONE, at: "2026-12-04T10:20:00Z" });
+  const again = { ...RT(), cards: [{ ...waiting({ at: "2026-12-04T10:40:00Z" }), title: "Fuzz" }] };
+  const b = boardClock({ tasks: [again], terms: rterms(), runs: DONE, prev: tell(a, "2026-12-04T10:20:00Z"), prevCols: a.cols, at: "2026-12-04T10:45:00Z" });
+  assert.equal(b.clock["t/c1"].since, "2026-12-04T10:45:00Z"); assert.equal(b.wake.length, 1);
+});
+
+test("a run is read again when its last read is older than the wait, once a minute while it runs, every 30 minutes after 3 hours, never once done", () => {
+  const w = { url: RUN, what: "x", at: "2026-12-04T10:00:00Z" }, t = (iso) => Date.parse(iso);
+  assert.equal(runDue(undefined, w, t("2026-12-04T10:00:10Z")), true, "never read");
+  assert.equal(runDue({ at: t("2026-12-04T09:00:00Z"), f: { status: "completed", conclusion: "success" } }, w, t("2026-12-04T10:00:10Z")), true, "read before this wait: a rerun");
+  assert.equal(runDue({ at: t("2026-12-04T10:05:00Z"), f: { status: "completed", conclusion: "success" } }, w, t("2026-12-04T11:00:00Z")), false, "done");
+  assert.equal(runDue({ at: t("2026-12-04T10:05:00Z"), f: { status: "in_progress" } }, w, t("2026-12-04T10:05:30Z")), false);
+  assert.equal(runDue({ at: t("2026-12-04T10:05:00Z"), f: { status: "in_progress" } }, w, t("2026-12-04T10:06:01Z")), true);
+  assert.equal(runDue({ at: t("2026-12-04T13:10:00Z"), f: { status: "in_progress" } }, w, t("2026-12-04T13:20:00Z")), false, "past 3 hours: not every minute");
+  assert.equal(runDue({ at: t("2026-12-04T13:10:00Z"), f: { status: "in_progress" } }, w, t("2026-12-04T13:41:00Z")), true, "past 3 hours: every 30 minutes");
+  assert.equal(runDue({ at: t("2026-12-05T09:00:00Z"), f: { status: "in_progress" } }, w, t("2026-12-05T11:00:00Z")), false, "past a day: never");
+});
+
+test("a run that finishes after the 3-hour mark is told once more, with its real result", () => {
+  const late = { ...RT(), cards: [{ ...waiting({ at: "2026-12-04T06:00:00Z" }), title: "Fuzz" }] };
+  const a = boardClock({ tasks: [late], terms: rterms(), runs: { [RUN]: { status: "in_progress" } }, at: "2026-12-04T09:10:00Z" });
+  assert.match(a.wake[0].text, /no result after 3 hours/);
+  const b = boardClock({ tasks: [late], terms: rterms(), runs: DONE, prev: tell(a, "2026-12-04T09:10:00Z"), prevCols: a.cols, at: "2026-12-04T09:40:00Z" });
+  assert.deepEqual(b.wake.map((w) => w.text), ["Board: c1 (Fuzz): the prod roll finished: success. Close the card or act on it."]);
+  const c = boardClock({ tasks: [late], terms: rterms(), runs: DONE, prev: tell(b, "2026-12-04T09:40:00Z"), prevCols: b.cols, at: "2026-12-04T09:50:00Z" });
+  assert.deepEqual(c.wake, []);
 });

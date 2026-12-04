@@ -12,7 +12,7 @@ import { pipeline } from "node:stream";
 import { actArgs, cardOf, safeFile, hashPass, checkPass, Sessions, originOk, peerOk, clientAddr, safeHref } from "./guard.js";
 import { columns, gateLinks, gateCommands, headline, lastAnswer, leadState, lastActivity, whyText, fullText, logPath,
   nextLeads, stuckEpics, epicSubs, EPICS_QUERY, landView, land, leadOverview, bodyParts, askKind, landFor, answerParts,
-  checksState, landWho, hookInput, hookVerdict, prRef, boardClock, waitLine, landCard, markTold, wakeBackoff, takeTold, runRef } from "../lib.js";
+  checksState, landWho, hookInput, hookVerdict, prRef, boardClock, waitLine, landCard, markTold, wakeBackoff, takeTold, runRef, runDue } from "../lib.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const TYPES = { ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -122,12 +122,12 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
     }
     prRead[url] = { at: Date.now(), f }; return f;
   };
-  const runFacts = async (url) => {
+  const runFacts = async (url, wait) => {
     const x = runRead[url], ref = runRef(url);
-    if (!ref || (x && (x.f?.status === "completed" || Date.now() - x.at < PR_MS))) return x?.f;
+    if (!ref || !runDue(x, wait)) return x?.at >= Date.parse(wait.at) ? x.f : undefined; // a read from before this wait is no answer
     const r = await run("gh", ["run", "view", ref.id, "-R", ref.repo, "--json", "status,conclusion"], env);
     let v = null; try { if (r.code === 0) v = JSON.parse(r.stdout); } catch {}
-    if (!v?.status) return x?.f; // unreadable: keep the last read; none at all is an unread run, with the clock
+    if (!v?.status) return x?.at >= Date.parse(wait.at) ? x.f : undefined; // unreadable: keep this wait's last read; none is an unread run, with the clock
     runRead[url] = { at: Date.now(), f: { status: v.status, conclusion: v.conclusion ?? "" } }; return runRead[url].f;
   };
   const openAsks = async () => (await landData()).asks;
@@ -137,8 +137,8 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
     const urls = [...new Set(ts.flatMap((t) => t.cards.filter((c) => /^https:\/\/github\.com\//.test(c.pr ?? "") && c.state !== "done" && c.state !== "parked").map((c) => c.pr)))];
     await Promise.all(urls.map(async (u) => { const f = await prFacts(u); if (f) got[u] = f; }));
     // the runs cards are kept open for (task card wait), read like the PRs; a finished run is never read again
-    const ran = {}, waits = [...new Set(ts.flatMap((t) => t.cards.filter((c) => c.wait?.url && c.state !== "done" && c.state !== "parked").map((c) => c.wait.url)))];
-    await Promise.all(waits.map(async (u) => { const f = await runFacts(u); if (f) ran[u] = f; }));
+    const ran = {}, waits = ts.flatMap((t) => t.cards.filter((c) => c.wait?.url && c.state !== "done" && c.state !== "parked").map((c) => c.wait));
+    await Promise.all(waits.map(async (w) => { const f = await runFacts(w.url, w); if (f) ran[w.url] = f; }));
     const at = new Date().toISOString();
     Object.assign(declined, readFile().adds ?? {}); clock = takeTold(clock, readFile().toldAdds);
     const r = boardClock({ tasks: ts, terms: tm, prs: got, prev: clock, prevCols, declined, asks, runs: ran, at });

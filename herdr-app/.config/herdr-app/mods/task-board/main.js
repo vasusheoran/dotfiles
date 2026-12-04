@@ -8,7 +8,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, openOverlay, nextCommand, notify, theme, home } from "herdr";
-import { declineArgs, fileAddArgs, boardClock, markTold, wakeBackoff, clockStale, deskPrs, checksState, runRef, COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, cliArgv, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, waitLine, landCard } from "./lib.js";
+import { declineArgs, fileAddArgs, boardClock, markTold, wakeBackoff, clockStale, deskPrs, checksState, runRef, runDue, COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, cliArgv, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, waitLine, landCard } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, WHY_MS = 20_000, MCP_MS = 120_000, LAND_MS = 30_000;
@@ -190,15 +190,20 @@ export default class TaskBoard extends View {
   async readRuns() {
     if (this.fresh()) return;
     const now = Date.now(), own = (this.runs ??= {});
-    const due = [...new Set(this.tasks.flatMap((t) => t.cards).filter((c) => c.wait?.url && c.state !== "done" && c.state !== "parked").map((c) => c.wait.url))]
-      .filter((u) => own[u]?.f?.status !== "completed" && now - (own[u]?.at ?? 0) >= 60_000);
-    await Promise.all(due.map(async (u) => {
+    const due = this.tasks.flatMap((t) => t.cards).filter((c) => c.wait?.url && c.state !== "done" && c.state !== "parked" && runDue(own[c.wait.url], c.wait, now)).map((c) => c.wait.url);
+    await Promise.all([...new Set(due)].map(async (u) => {
       const ref = runRef(u), r = ref && await exec("gh", ["run", "view", ref.id, "-R", ref.repo, "--json", "status,conclusion"]).catch(() => null);
       let v = null; try { if (r?.code === 0) v = JSON.parse(r.stdout); } catch {}
       own[u] = v?.status ? { at: now, f: { status: v.status, conclusion: v.conclusion ?? "" } } : { ...own[u], at: now };
     }));
   }
-  runStates() { return this.fresh() ? this.waits?.runs ?? {} : Object.fromEntries(Object.entries(this.runs ?? {}).filter(([, x]) => x.f).map(([u, x]) => [u, x.f])); }
+  // a read from before a card's wait (a rerun set again) is no answer for it
+  runStates() {
+    if (this.fresh()) return this.waits?.runs ?? {};
+    const own = this.runs ?? {};
+    return Object.fromEntries(this.tasks.flatMap((t) => t.cards).filter((c) => c.wait?.url && own[c.wait.url]?.f && own[c.wait.url].at >= Date.parse(c.wait.at))
+      .map((c) => [c.wait.url, own[c.wait.url].f]));
+  }
 
   // the web server is not running (its clock file is stale): the desk keeps the clock from where the file left it and sends the
   // lead's wakes, each failed one after its backoff; once the file is fresh again, the server's clock is the only one
