@@ -13,7 +13,7 @@ import { actArgs, presenceArgs, cardOf, safeFile, hashPass, checkPass, Sessions,
 import { columns, gateLinks, gateCommands, headline, lastAnswer, leadState, lastActivity, whyText, fullText, logPath,
   nextLeads, stuckEpics, epicSubs, EPICS_QUERY, landView, land, leadOverview, bodyParts, askKind, landFor, answerParts,
   checksState, landWho, hookInput, hookVerdict, prRef, boardClock, waitLine, landCard, markTold, wakeBackoff, takeTold, recordClock, runRef, runDue, runRecord,
-  presenceOf, withOwner, leadArgs, presenceTells, ownerItems, capLine, awayLog, awaySummary, guessChip, untilOptions } from "../lib.js";
+  presenceOf, withOwner, leadArgs, presenceTells, ownerItems, capLine, awayLog, awaySummary, guessChip, checkItems, untilOptions } from "../lib.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const TYPES = { ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -241,7 +241,7 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
       const lead = tm[t.lead?.terminal], leadSaid = await said(t.cwd, t.lead?.session);
       // while Away, how many items wait on the owner (of 3); back to Available, what happened while away, from board facts
       const items = ownerItems(t, g, asks), summary = p.mode === "available" && p.last_away?.from ? awaySummary(t, g, asks, away, p.last_away) : null;
-      return { id: t.id, kind: t.kind ?? "lead", capLine: capLine(items, p), summary, line: t.line, cwd: t.cwd, finish: t.finish || null, proposed: t.lead?.gate?.kind === "finish" ? t.lead.gate.text : null,
+      return { id: t.id, kind: t.kind ?? "lead", capLine: capLine(items, p), summary, checks: checkItems(t).map((x) => ({ ...x, pr: /^https:\/\//i.test(x.pr ?? "") ? x.pr : null })), line: t.line, cwd: t.cwd, finish: t.finish || null, proposed: t.lead?.gate?.kind === "finish" ? t.lead.gate.text : null,
         // an ask waiting on the lead's review record sits in Working until its 30 minutes are up
         lands: landFor(t.line, asks, Object.values(g).flat()).filter((a) => !a.record || a.stuck).map((a) => a.id),
         landsWorking: landFor(t.line, asks, Object.values(g).flat()).filter((a) => a.record && !a.stuck).map((a) => a.id), lead: { terminal: t.lead?.terminal ?? null, name: lead?.name ?? null, state: leadState(lead), message: leadSaid ? fullText(leadSaid) : "" },

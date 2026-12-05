@@ -7,6 +7,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { actArgs, safeFile, hashPass, checkPass, Sessions, originOk, peerOk, clientAddr, safeHref } from "./guard.js";
 
+test("actArgs: Confirm or Change on a card's guesses is task card check, on a card, never the lead (kuchbhi#1546)", () => {
+  assert.deepEqual(actArgs({ action: "check", task: "t1", card: "c12", how: "ok" }), ["card", "check", "t1", "c12", "ok"]);
+  assert.deepEqual(actArgs({ action: "check", task: "t1", card: "c12", how: "change", text: "2: no" }), ["card", "check", "t1", "c12", "change", "2: no"]);
+  assert.equal(actArgs({ action: "check", task: "t1", card: "c12", how: "change" }), null, "a change needs a reply");
+  assert.equal(actArgs({ action: "check", task: "t1", card: "lead", how: "ok" }), null);
+  assert.equal(actArgs({ action: "check", task: "t1", card: "c12", how: "maybe" }), null);
+});
+
 test("actArgs answers one question of a gate by its number", () => {
   assert.deepEqual(actArgs({ action: "answer", task: "t1", card: "c2", q: 2, at: "x#1", text: "SSH SELECT" }), ["answer", "t1", "c2", "--q", "2", "--at", "x#1", "SSH SELECT"]);
   assert.equal(actArgs({ action: "answer", task: "t1", card: "c2", q: 2, text: "SSH SELECT" }), null, "a question answer names the gate it was seen on");

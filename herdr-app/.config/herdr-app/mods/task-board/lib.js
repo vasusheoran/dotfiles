@@ -558,7 +558,7 @@ export function askKind(c) {
   if (c.gate.kind === "answer") return "answer";
   return LAND_KINDS.includes(c.gate.kind) ? "land" : c.gate.kind === "question" ? "question" : "approve";
 }
-export const KIND_LABEL = { answer: "💬 Answer", land: "⇡ Land", command: "⌘ Command", question: "? Question", approve: "✓ Approve", stuck: "⚠ Stuck" };
+export const KIND_LABEL = { answer: "💬 Answer", land: "⇡ Land", command: "⌘ Command", question: "? Question", approve: "✓ Approve", stuck: "⚠ Stuck", check: "◇ Check" };
 
 // an ask's answer gate (kuchbhi#1452): the answer, then a "Recommend:" route, then "Details:" evidence
 // Only a line that starts with the word splits, so "click Details: …" in the answer stays whole; **Recommend:** counts too.
@@ -829,13 +829,13 @@ export function awayLog(prev, cols, prevCols, p, at) {
   return log;
 }
 
-// the summary on the return, per task, from board facts only: what waits on the owner, the lead's stored guesses from the away
-// time, what landed and what was parked (the away log)
+// the summary on the return, per task, from board facts only: what waits on the owner, how many checks wait in Needs you,
+// what landed and what was parked (the away log)
 export function awaySummary(task, g, asks, log, period) {
   const from = period?.from ?? "", to = period?.to ?? "￿", by = (k) => task.cards.find((c) => `${task.id}/${c.id}` === k);
   const mineOf = (m) => Object.keys(m ?? {}).filter((k) => k.startsWith(`${task.id}/`)).map(by).filter(Boolean);
   return { from: period?.from ?? null, to: period?.to ?? null, waits: ownerItems(task, g, asks),
-    decided: task.cards.flatMap((c) => (c.guesses ?? []).filter((x) => x.at >= from && x.at <= to).map((x) => ({ card: c.id, title: c.title, text: x.text, at: x.at }))),
+    checks: checkItems(task).length,
     landed: log?.from === period?.from ? mineOf(log.done).map((c) => ({ card: c.id, title: c.title, pr: c.pr ? `#${c.pr.split("/").pop()}` : null })) : [],
     parked: log?.from === period?.from ? mineOf(log.parked).map((c) => ({ card: c.id, title: c.title, note: c.note ?? null })) : [] };
 }
@@ -849,4 +849,10 @@ export function untilOptions(now = Date.now()) {
     ...(six.getTime() > now ? [{ label: "Until 18:00", until: isoS(six) }] : []), { label: "Tomorrow 09:00", until: isoS(at(1, 9)) }];
 }
 
-export const guessChip = (c) => { const g = c?.guesses?.at(-1); return g ? `guess: ${g.text}` : null; };
+const openGuesses = (c) => (c?.guesses ?? []).filter((x) => !x.check);
+export const guessChip = (c) => { const g = openGuesses(c).at(-1); return g ? `guess: ${g.text}` : null; };
+
+// a card's guesses the owner has not answered are one check in Needs you, whatever the card's state (kuchbhi#1546); numbered
+// as task card check quotes them to the lead. Checks never block work and never count toward the Away cap (ownerItems).
+export const checkItems = (task) => (task.cards ?? []).filter((c) => openGuesses(c).length).map((c) => ({ kind: "check", id: c.id, title: c.title,
+  state: c.state ?? null, issue: c.issue ?? null, pr: c.pr ?? null, note: c.note ?? null, guesses: openGuesses(c).map((x, i) => ({ n: i + 1, text: x.text, at: x.at })) }));

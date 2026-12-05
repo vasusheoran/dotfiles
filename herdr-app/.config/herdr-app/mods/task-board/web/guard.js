@@ -21,6 +21,8 @@ export function actArgs(b) {
   // a question gate is answered one question at a time, by its number (kuchbhi#1469)
   if (a === "answer" && b.q !== undefined) return note && Number.isInteger(b.q) && b.q >= 1 && b.q <= 4 && AT.test(b.at ?? "") ? [a, b.task, b.card, "--q", String(b.q), "--at", b.at, note] : null;
   if (a === "answer" || a === "send") return note ? [a, b.task, b.card, note] : null;
+  // Confirm or Change on a card's guesses (kuchbhi#1546): the answer goes on the card and to the lead
+  if (a === "check" && /^c\d{1,4}$/.test(b.card)) return b.how === "ok" ? ["card", "check", b.task, b.card, "ok"] : b.how === "change" && note ? ["card", "check", b.task, b.card, "change", note] : null;
   return null;
 }
 
