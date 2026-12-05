@@ -8,7 +8,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, openOverlay, nextCommand, notify, theme, home } from "herdr";
-import { presenceOf, withOwner, ownerItems, capLine, awaySummary, untilOptions, guessChip, declineArgs, fileAddArgs, boardClock, markTold, wakeBackoff, clockStale, deskPrs, checksState, runRef, runDue, runRecord, COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, cliArgv, stuckStatus, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, waitLine, landCard } from "./lib.js";
+import { presenceOf, withOwner, leadArgs, ownerItems, capLine, awaySummary, untilOptions, guessChip, declineArgs, fileAddArgs, boardClock, markTold, wakeBackoff, clockStale, deskPrs, checksState, runRef, runDue, runRecord, COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, cliArgv, stuckStatus, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, waitLine, landCard } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, WHY_MS = 20_000, MCP_MS = 120_000, LAND_MS = 30_000;
@@ -386,8 +386,9 @@ export default class TaskBoard extends View {
   // back to Available: what happened in this task while the owner was away, from board facts (lib.js awaySummary), until dismissed
   summaryView(t, tk, g) {
     const p = this.pres(), la = p.last_away;
-    if (p.mode !== "available" || !la?.from || (this.seenSummary ??= {})[`${tk.id}@${la.to}`]) return div();
-    const s = awaySummary(tk, g, this.land ?? [], this.waits?.away ?? null, la), when = (x) => new Date(x).toTimeString().slice(0, 5);
+    const key = `${tk.id}@${la?.to}`;
+    if (p.mode !== "available" || !la?.from || this.waits?.seen?.[key]) return div();
+    const s = awaySummary(tk, g, this.liveLand(), this.waits?.away ?? null, la), when = (x) => new Date(x).toTimeString().slice(0, 5);
     if (!s.waits.length && !s.decided.length && !s.landed.length && !s.parked.length) return div();
     const head = (text) => sans(12, t.foreground, text).font_semibold().pt(4);
     const line = (text, ...btns) => h_flex().w_full().gap(6).items_center().child(sans(11, t.muted, text).flex_1().min_w(0)).children(btns);
@@ -396,7 +397,7 @@ export default class TaskBoard extends View {
       : this.btn(t, `sum:${x.id}`, x.gate?.kind === "question" ? "Answer" : "Open", () => this.select(x.id === "lead" ? "@lead" : x.id));
     return v_flex().id("summary").w_full().gap(3).p(8).rounded(6).border_1().border_color(t.accent)
       .child(h_flex().w_full().child(sans(12, t.accent, `While you were away (${when(la.from)} to ${when(la.to)})`).font_semibold().flex_1())
-        .child(this.btn(t, "sum:done", "Done", () => { this.seenSummary[`${tk.id}@${la.to}`] = true; })))
+        .child(this.btn(t, "sum:done", "Done", () => this.seen(key))))
       .when(s.waits.length > 0, (e) => e.child(head(`Waits on you (${s.waits.length})`)).children(s.waits.map((x) => line(`${x.id === "lead" ? "Lead" : x.id} · ${x.title}${x.cards?.length ? ` · ${x.cards.length} cards wait on it` : ""}`, waitBtn(x)))))
       .when(s.decided.length > 0, (e) => e.child(head("Decided by the lead (check these)")).children(s.decided.map((x, i) => line(`${x.card} · ${x.title}: built on the guess that ${x.text}`,
         this.btn(t, `sum:ok${i}`, "Confirm", (cx) => this.act(["send", tk.id, x.card, `The owner confirms your guess: ${x.text}`], `confirmed ${x.card}`, cx)),
@@ -429,9 +430,18 @@ export default class TaskBoard extends View {
     this.act([r.question ? "answer" : "send", r.task, r.card, text], `sent to ${r.card}`, cx);
   }
 
+  // a dismissed summary stays dismissed after a reload: the clock file keeps it, and the web server carries it on
+  seen(key) {
+    const d = { [key]: new Date().toISOString() };
+    (this.waits ??= {}).seen = { ...this.waits.seen, ...d };
+    exec(...fileAddArgs(`${home()}/handoffs/tasks/.waiting.json`, "seen", d)).catch(() => null);
+  }
+  // the landing asks that still wait on the owner: one whose PRs all landed or are held is settled
+  liveLand() { return (this.land ?? []).filter((a) => !this.lv(a).settled); }
+
   act(args, ok, cx) {
     this.flash = "…"; cx.notify();
-    task(args).then((r) => { this.flash = r?.code === 0 ? ok : `failed: ${String(r?.stderr ?? "").trim().split("\n").pop()}`; this.poll(cx); });
+    task(leadArgs(args, this.pres())).then((r) => { this.flash = r?.code === 0 ? ok : `failed: ${String(r?.stderr ?? "").trim().split("\n").pop()}`; this.poll(cx); });
   }
 
   // the bigger goal every card works toward: agreed, waiting for your OK, or not proposed yet
@@ -815,7 +825,7 @@ export default class TaskBoard extends View {
           this.mcp[tk.cwd].at = 0; this.readMcp(cx);
         }))))
       .when(!shut && !this.fresh(), (e) => e.child(sans(11, t.blocked, "Board server not running: this desk keeps the clock and wakes the leads").w_full().truncate()))
-      .when(!shut && !!capLine(ownerItems(tk, g, this.land ?? []), this.pres()), (e) => e.child(mono(11, t.accent, `${capLine(ownerItems(tk, g, this.land ?? []), this.pres())} · new work starts only if it finishes without you`)))
+      .when(!shut && !!capLine(ownerItems(tk, g, this.liveLand()), this.pres()), (e) => e.child(mono(11, t.accent, capLine(ownerItems(tk, g, this.liveLand()), this.pres()))))
       .when(!shut, (e) => e.child(this.summaryView(t, tk, g)))
       .child(shut ? this.closedStrip(t, tk) : this.leadStrip(t, tk, lead, leadWhy));
     this.selKey = this.selId && this.selId !== "@lead" ? `${tk.id}/${this.selId}` : null;

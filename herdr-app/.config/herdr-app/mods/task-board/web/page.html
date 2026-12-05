@@ -239,7 +239,7 @@ function board(t) {
   const lands = (S.data?.land?.asks ?? []).filter((a) => (t.lands ?? []).includes(a.id)), n = lands.length + t.needs.length;
   // an ask waiting on the lead's review record sits in Working until its 30 minutes are up
   const lw = (S.data?.land?.asks ?? []).filter((a) => (t.landsWorking ?? []).includes(a.id)), w = lw.length + t.working.length;
-  return `<main>${landRows()}${summary(t)}${t.capLine ? `<div class="cap">${esc(t.capLine)} · new work starts only if it finishes without you</div>` : ""}${n ? `<div class="sec">Needs you · ${n}</div>${lands.map((a) => landRow(a, true)).join("")}${t.needs.map((c) => cardRow(c, true)).join("")}` : `<div class="sec">Nothing else needs you</div>`}
+  return `<main>${landRows()}${summary(t)}${t.capLine ? `<div class="cap">${esc(t.capLine)}</div>` : ""}${n ? `<div class="sec">Needs you · ${n}</div>${lands.map((a) => landRow(a, true)).join("")}${t.needs.map((c) => cardRow(c, true)).join("")}` : `<div class="sec">Nothing else needs you</div>`}
     ${w ? `<div class="sec">Working · ${w}</div>${lw.map((a) => landRow(a)).join("")}${t.working.map((c) => cardRow(c)).join("")}` : ""}${sec("The rest", t.rest)}</main>`;
 }
 

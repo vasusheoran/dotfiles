@@ -641,6 +641,9 @@ test("the phone sets the mode through task presence, and only Available or Away 
 test("the state carries the mode from its file, an end time in the past reads as Available, and Away shows the cap", async () => {
   rmSync(clockFile(), { force: true }); // no Declines left by earlier tests: c7 is a Land card
   writeFileSync(presFile(), JSON.stringify({ mode: "away", until: "2020-01-01T18:00:00Z", at: "2020-01-01T10:00:00Z" }));
+  // a settled ask (its one PR landed) waits on nobody
+  writeFileSync(join(dir, "asks.json"), JSON.stringify([...ASKS, { ...ASKS[0], id: "a-10", prs: [{ id: "a-10", repo: "o/r", pr: 8, head: H }] }]));
+  writeFileSync(join(dir, "prs", "8.json"), JSON.stringify({ state: "MERGED", headRefOid: H, statusCheckRollup: [] }));
   const s1 = await quiet();
   try {
     const api = await signedIn(s1);
@@ -648,8 +651,8 @@ test("the state carries the mode from its file, an end time in the past reads as
     const u = ahead(); writeFileSync(presFile(), JSON.stringify({ mode: "away", until: u, at: new Date().toISOString() }));
     const st = await api.get("/api/state"), t = st.tasks[0];
     assert.deepEqual([st.owner.mode, st.owner.until], ["away", u]);
-    assert.equal(t.capLine, "Waiting on you: 5 of 3", "the lead's goal, c2, c4, c7's Land and the landing ask a-9");
-  } finally { s1.close(); rmSync(presFile(), { force: true }); }
+    assert.equal(t.capLine, "Waiting on you: 5 of 3 · new work starts only if it finishes without you", "the lead's goal, c2, c4, c7's Land and the landing ask a-9; a-10 landed");
+  } finally { s1.close(); rmSync(presFile(), { force: true }); writeFileSync(join(dir, "asks.json"), JSON.stringify(ASKS)); rmSync(join(dir, "prs", "8.json"), { force: true }); }
 });
 
 test("a mode change tells each open task's lead one line, once, and later wakes start with the mode", async () => {
@@ -688,4 +691,37 @@ test("a stored guess shows as a chip, and the return summary lists it with what 
     assert.deepEqual([t.summary.from, t.summary.to], [from, to]);
     assert.equal(t.capLine, null, "no cap while Available");
   } finally { s1.close(); writeFileSync(join(dir, "tasks.json"), JSON.stringify(TASKS)); rmSync(presFile(), { force: true }); }
+});
+
+test("a phone message to the lead starts with the owner's mode; a card's message does not", async () => {
+  const cookie = await login(); writeFileSync(log, "");
+  writeFileSync(presFile(), JSON.stringify({ mode: "away", until: null, at: new Date().toISOString() }));
+  try {
+    assert.equal((await post("/api/act", { action: "send", task: "device-apps", card: "lead", text: "Status?" }, { cookie })).status, 200);
+    assert.equal((await post("/api/act", { action: "send", task: "device-apps", card: "c2", text: "Status?" }, { cookie })).status, 200);
+    const l = readFileSync(log, "utf8");
+    assert.match(l, /^work task send device-apps lead Owner: Away\. Status\?$/m);
+    assert.match(l, /^work task send device-apps c2 Status\?$/m);
+  } finally { rmSync(presFile(), { force: true }); }
+});
+
+test("a mode line that fails waits out the wake backoff, and the clock file keeps only open tasks' said and seen", async () => {
+  rmSync(clockFile(), { force: true }); rmSync(presFile(), { force: true });
+  const s1 = await quiet();
+  try {
+    await s1.watch();
+    const f = readClock(); f.said.gone = "available@"; f.seen = { "device-apps@2026-12-05T10:00:00Z": "x", "gone@2026-12-05T10:00:00Z": "x" };
+    writeFileSync(clockFile(), JSON.stringify(f));
+  } finally { s1.close(); }
+  writeFileSync(presFile(), JSON.stringify({ mode: "away", until: null, at: new Date().toISOString() }));
+  writeFileSync(join(dir, "sendfail"), ""); writeFileSync(log, "");
+  const s2 = await quiet();
+  try {
+    await s2.watch(); await s2.watch();
+    const tries = readFileSync(log, "utf8").split("\n").filter((l) => /^work task send device-apps lead Owner: Away\. Keep working/.test(l));
+    assert.equal(tries.length, 1, "tried again only after its backoff");
+    const c = readClock();
+    assert.deepEqual(Object.keys(c.said).sort(), ["device-apps", "rollout"]);
+    assert.deepEqual(Object.keys(c.seen), ["device-apps@2026-12-05T10:00:00Z"]);
+  } finally { s2.close(); rmSync(join(dir, "sendfail"), { force: true }); rmSync(presFile(), { force: true }); }
 });

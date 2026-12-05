@@ -780,16 +780,20 @@ const hhmm = (s) => { const d = new Date(s); return `${String(d.getHours()).padS
 export const ownerLine = (p) => (p?.mode === "away" ? `Owner: Away${p.until ? ` until ${hhmm(p.until)}` : ""}` : "Owner: Available");
 // every board message to a lead starts with the mode, so a lead never relies on the one line that told it of a change
 export const withOwner = (text, p) => `${ownerLine(p)}. ${text}`;
+// the same for a message the owner sends the lead from the desk or the phone; an answer and a card's message go as typed
+export const leadArgs = (args, p) => (args?.[0] === "send" && args[2] === "lead" ? [...args.slice(0, 3), withOwner(args[3], p), ...args.slice(4)] : args);
 
-const AWAY_RULES = "Keep working. Take owner-gated work up to the owner's one step, then do work that finishes without them. Guess only where it is cheap to undo, and store the guess with task card guess. At most 3 items per task wait on the owner; past that, start only work that finishes without them. Prod, money and anything customers see wait for the owner.";
+const AWAY_RULES = "Keep working. Take owner-gated work up to the owner's one step (a single decision or action: Land, Approve or an answer), then do work that finishes without them. Guess only where it is cheap to undo, and store the guess with task card guess. At most 3 items per task wait on the owner; at 3, start only work that finishes without them. When the epic's Ready cards run out, stop starting cards; the owner's summary covers the rest. Prod, money and anything customers see wait for the owner.";
 const presenceKey = (p) => `${p.mode}@${p.until ?? ""}`;
 // one line to each open task's lead when the mode changes (said: what each task's lead was last told). The first look, and a task
 // first seen later, tell nobody: a lead reads the mode with task mine when it starts. A busy lead is told on a later pass.
 export function presenceTells({ tasks, terms = {}, said, p }) {
-  const key = presenceKey(p), out = { ...said }, tell = [];
+  // out keeps open lead tasks only, so a closed task's entry leaves the file
+  const key = presenceKey(p), out = {}, tell = [];
   // an ask's session answers one question; it leads nothing, so it is not told
   for (const t of tasks.filter((x) => x.kind !== "ask")) {
     if (!said || !(t.id in said)) { out[t.id] = key; continue; }
+    out[t.id] = said[t.id];
     if (said[t.id] === key || !leadCanTake(terms[t.lead?.terminal])) continue;
     tell.push({ task: t.id, text: p.mode === "away" ? `${ownerLine(p)}. ${AWAY_RULES}` : `${ownerLine(p)}. Ask as usual; what waits on you is on the board.` });
     out[t.id] = key;
@@ -801,15 +805,17 @@ export function presenceTells({ tasks, terms = {}, said, p }) {
 // unblocks under it, and a Land card counts on its own only when no ask names its PR
 export function ownerItems(task, g, asks = []) {
   const all = Object.values(g).flat(), items = [];
-  if (task.lead?.gate) items.push({ kind: "gate", id: "lead", title: task.kind === "ask" ? task.line : "Lead", gate: task.lead.gate });
-  for (const c of all) if (c.id !== "lead" && c.gate) items.push({ kind: "gate", id: c.id, title: c.title, gate: c.gate });
   const mine = asks.filter((a) => askOf(task.line, task.cards, a)), named = new Set(mine.flatMap((a) => (a.prs ?? []).map((p) => `${p.repo}#${p.pr}`)));
+  if (task.lead?.gate) items.push({ kind: "gate", id: "lead", title: task.kind === "ask" ? task.line : "Lead", gate: task.lead.gate });
+  // a card whose PR an ask names waits on that ask: it counts there, not again for its own gate
+  for (const c of all) if (c.id !== "lead" && c.gate && !named.has(prRef(c.pr))) items.push({ kind: "gate", id: c.id, title: c.title, gate: c.gate });
   for (const a of mine) items.push({ kind: "ask", id: a.id, title: a.title, cards: all.filter((c) => c.pr && (a.prs ?? []).some((p) => `${p.repo}#${p.pr}` === prRef(c.pr))).map((c) => c.id) });
   for (const c of all) if (c.col === "land" && !named.has(prRef(c.pr))) items.push({ kind: "land", id: c.id, title: c.title });
   return items;
 }
 export const OWNER_CAP = 3;
-export const capLine = (items, p) => (p?.mode === "away" ? `Waiting on you: ${items.length} of ${OWNER_CAP}` : null);
+export const capLine = (items, p) => (p?.mode !== "away" || !items.length ? null
+  : `Waiting on you: ${items.length} of ${OWNER_CAP}${items.length >= OWNER_CAP ? " · new work starts only if it finishes without you" : ""}`);
 
 // while Away, the cards the board saw land (turn done) or parked, by their column change; a new away period starts a new log
 export function awayLog(prev, cols, prevCols, p, at) {

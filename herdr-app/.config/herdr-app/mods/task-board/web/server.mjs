@@ -13,7 +13,7 @@ import { actArgs, presenceArgs, cardOf, safeFile, hashPass, checkPass, Sessions,
 import { columns, gateLinks, gateCommands, headline, lastAnswer, leadState, lastActivity, whyText, fullText, logPath,
   nextLeads, stuckEpics, epicSubs, EPICS_QUERY, landView, land, leadOverview, bodyParts, askKind, landFor, answerParts,
   checksState, landWho, hookInput, hookVerdict, prRef, boardClock, waitLine, landCard, markTold, wakeBackoff, takeTold, recordClock, runRef, runDue, runRecord,
-  presenceOf, withOwner, presenceTells, ownerItems, capLine, awayLog, awaySummary, guessChip, untilOptions } from "../lib.js";
+  presenceOf, withOwner, leadArgs, presenceTells, ownerItems, capLine, awayLog, awaySummary, guessChip, untilOptions } from "../lib.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const TYPES = { ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -84,7 +84,7 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
   // each task's lead was last told of it; away = the away log the return summary reads
   const PRESENCE = join(home, "handoffs", "tasks", ".presence.json");
   const presence = () => { try { return presenceOf(JSON.parse(readFileSync(PRESENCE, "utf8"))); } catch { return presenceOf(null); } };
-  let told = null, away = null;
+  let told = null, away = null, openIds = null;
   const readFile = () => { try { return JSON.parse(readFileSync(WAIT_FILE, "utf8")); } catch { return {}; } };
   const prRead = {}, whoOf = {}, failed = {}, runRead = {};
   { const f = readFile(); clock = f.clock ?? {}; declined = f.declined ?? {}; prevCols = f.cols ?? null; records = { ...f.records, ...f.recordAdds }; told = f.said ?? null; away = f.away ?? null;
@@ -111,7 +111,9 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
   const save = (at) => edit((f) => {
     Object.assign(declined, f.adds ?? {}); clock = takeTold(clock, f.toldAdds);
     for (const [ref, r] of Object.entries(f.recordAdds ?? {})) if (!(ended[ref] >= r.at)) records[ref] = r;
-    return { at, prs: facts, runs, clock, cols: prevCols, declined, records, said: told, away };
+    // seen: the return summaries the desk dismissed, by task@end; a closed task's leave
+    const seen = Object.fromEntries(Object.entries(f.seen ?? {}).filter(([k]) => !openIds || openIds.has(k.split("@")[0])));
+    return { at, prs: facts, runs, clock, cols: prevCols, declined, records, said: told, away, seen };
   });
   // the time a pass starts, so a long pass never reads as a stopped server to the desk
   const stamp = () => edit((f) => ({ ...f, at: new Date().toISOString() }));
@@ -189,10 +191,15 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
     Object.assign(r.clock, rc.clock); r.wake.push(...rc.wake);
     const p = presence(), pt = presenceTells({ tasks: ts, terms: tm, said: told, p });
     for (const x of pt.tell) {
+      // a line that failed stays untold and waits out the wakes' backoff
+      const k = `mode:${x.task}`;
+      if (failed[k]?.next > Date.now()) { pt.said[x.task] = told[x.task]; continue; }
       const y = await run("work", ["task", "send", x.task, "lead", x.text], env);
-      if (y.code !== 0) { pt.said[x.task] = told[x.task]; console.error(`presence ${x.task} (exit ${y.code}): ${y.stderr.trim()}`); } // told on a later pass
+      if (y.code === 0) { delete failed[k]; continue; }
+      pt.said[x.task] = told[x.task]; const n = (failed[k]?.n ?? 0) + 1; failed[k] = { n, next: Date.now() + wakeBackoff(n) };
+      console.error(`presence ${x.task} (exit ${y.code}, try ${n}): ${y.stderr.trim()}`);
     }
-    told = pt.said;
+    told = pt.said; openIds = new Set(ts.map((t) => t.id));
     for (const w of r.wake) {
       // a wake that failed waits out its backoff (30s, 2m, 10m, then 30m) instead of trying every pass
       if (failed[w.task]?.next > Date.now()) continue;
@@ -230,7 +237,7 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
       };
       const lead = tm[t.lead?.terminal], leadSaid = await said(t.cwd, t.lead?.session);
       // while Away, how many items wait on the owner (of 3); back to Available, what happened while away, from board facts
-      const items = ownerItems(t, g, raw), summary = p.mode === "available" && p.last_away?.from ? awaySummary(t, g, raw, away, p.last_away) : null;
+      const items = ownerItems(t, g, asks), summary = p.mode === "available" && p.last_away?.from ? awaySummary(t, g, asks, away, p.last_away) : null;
       return { id: t.id, kind: t.kind ?? "lead", capLine: capLine(items, p), summary, line: t.line, cwd: t.cwd, finish: t.finish || null, proposed: t.lead?.gate?.kind === "finish" ? t.lead.gate.text : null,
         // an ask waiting on the lead's review record sits in Working until its 30 minutes are up
         lands: landFor(t.line, asks, Object.values(g).flat()).filter((a) => !a.record || a.stuck).map((a) => a.id),
@@ -296,7 +303,7 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
         const b = await body(req), args = actArgs(b);
         if (args?.[0] === "new" && !(await tasks()).some((t) => t.cwd === b.cwd)) return send(res, 400, { error: "a new task starts where an open task runs" });
         if (!args) return send(res, 400, { error: "the phone cannot do that" });
-        const r = await run("work", ["task", ...args], env);
+        const r = await run("work", ["task", ...leadArgs(args, presence())], env);
         return send(res, r.code === 0 ? 200 : 409, { ok: r.code === 0, out: r.stdout.trim(), error: r.stderr.trim().split("\n").pop() ?? "" });
       }
       // Land answers 202 at once and lands in the background (a batch can outlast the proxy's timeout); the state's

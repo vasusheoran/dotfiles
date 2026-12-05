@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { stuckStatus, column, taskBadge, lastAssistantText, whyText, logPath, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, wakeLine, COLUMNS, checksState, landWho, waitLine, boardClock, landCard, prRef, taskEpic, STUCK_MS, declineArgs, CI_MS, clockStale, wakeBackoff, deskPrs, takeTold, fileAddArgs, runRef, runDue, runRecord, recordRefusal, recordClock, presenceOf, ownerLine, withOwner, presenceTells, ownerItems, capLine, awayLog, awaySummary, untilOptions, guessChip } from "./lib.js";
+import { stuckStatus, column, taskBadge, lastAssistantText, whyText, logPath, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, wakeLine, COLUMNS, checksState, landWho, waitLine, boardClock, landCard, prRef, taskEpic, STUCK_MS, declineArgs, CI_MS, clockStale, wakeBackoff, deskPrs, takeTold, fileAddArgs, runRef, runDue, runRecord, recordRefusal, recordClock, presenceOf, ownerLine, withOwner, presenceTells, ownerItems, capLine, awayLog, awaySummary, untilOptions, guessChip, leadArgs } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -1369,7 +1369,8 @@ test("a mode change tells every open task's lead one line, once; the first look 
   const r = presenceTells({ tasks, terms, said: first.said, p: away });
   assert.deepEqual(r.tell.map((x) => x.task), ["a"], "b's lead is busy: told on a later pass");
   assert.match(r.tell[0].text, /^Owner: Away until 18:00\. Keep working\. Take owner-gated work up to the owner's one step/);
-  assert.match(r.tell[0].text, /task card guess/); assert.match(r.tell[0].text, /At most 3 items per task wait on the owner/);
+  assert.match(r.tell[0].text, /task card guess/); assert.match(r.tell[0].text, /At most 3 items per task wait on the owner; at 3, start only work that finishes without them\./);
+  assert.match(r.tell[0].text, /one step \(a single decision or action: Land, Approve or an answer\)/); assert.match(r.tell[0].text, /Ready cards run out, stop starting cards/);
   assert.match(r.tell[0].text, /Prod, money and anything customers see wait for the owner\.$/);
   assert.deepEqual(r.said, { a: `away@${six}`, b: "available@" }, "only a told lead is marked");
   assert.deepEqual(presenceTells({ tasks, terms, said: { a: `away@${six}`, b: `away@${six}` }, p: away }).tell, [], "told once");
@@ -1388,9 +1389,32 @@ test("owner items: open gates and landing asks; one ask counts once however many
   const g = columns(task, { terms: { "t-9": live("idle") }, prs });
   const items = ownerItems(task, g, asks);
   assert.deepEqual(items.map((x) => [x.kind, x.id, x.cards ?? []]), [["gate", "lead", []], ["gate", "c1", []], ["ask", "a-1", ["c2", "c3"]], ["land", "c4", []]]);
-  assert.equal(capLine(items, { mode: "away" }), "Waiting on you: 4 of 3");
-  assert.equal(capLine(items.slice(0, 3), { mode: "away" }), "Waiting on you: 3 of 3");
+  const at = " · new work starts only if it finishes without you";
+  assert.equal(capLine(items, { mode: "away" }), `Waiting on you: 4 of 3${at}`);
+  assert.equal(capLine(items.slice(0, 3), { mode: "away" }), `Waiting on you: 3 of 3${at}`, "at the cap, only work that finishes without the owner");
+  assert.equal(capLine(items.slice(0, 2), { mode: "away" }), "Waiting on you: 2 of 3", "under the cap: the count alone");
+  assert.equal(capLine([], { mode: "away" }), null, "nothing waits: no line");
   assert.equal(capLine(items, { mode: "available" }), null, "no cap while Available");
+});
+
+test("a card whose PR an ask names counts once, as the ask, even with its own gate open", () => {
+  const task = { id: "t", line: "Epic 11 (o/r#11)", lead: {}, cards: [card({ id: "c2", pr: "https://github.com/o/r/pull/1", gate: { kind: "pr", text: "Land #1?", at: "p" } })] };
+  const g = columns(task, { terms: { "t-9": live("idle") }, prs: { "https://github.com/o/r/pull/1": OPEN({ who: "owner" }) } });
+  const items = ownerItems(task, g, [{ id: "a-1", epic: "o/r#11", prs: [{ repo: "o/r", pr: 1, head: H }] }]);
+  assert.deepEqual(items.map((x) => [x.kind, x.id, x.cards ?? []]), [["ask", "a-1", ["c2"]]]);
+});
+
+test("a send to the lead starts with the owner's mode; a card's message and an answer stay as typed", () => {
+  const away = { mode: "away", until: six };
+  assert.deepEqual(leadArgs(["send", "t", "lead", "Status?"], away), ["send", "t", "lead", "Owner: Away until 18:00. Status?"]);
+  assert.deepEqual(leadArgs(["send", "t", "c2", "Status?"], away), ["send", "t", "c2", "Status?"]);
+  assert.deepEqual(leadArgs(["answer", "t", "lead", "yes"], away), ["answer", "t", "lead", "yes"]);
+  assert.deepEqual(leadArgs(["approve", "t", "lead", "--at", "g"], away), ["approve", "t", "lead", "--at", "g"]);
+});
+
+test("what each lead was told of the mode keeps open lead tasks only", () => {
+  const r = presenceTells({ tasks: [{ id: "a", lead: { terminal: "L1" } }], terms: { L1: live("idle") }, said: { a: "available@", gone: "available@", q: "available@" }, p: { mode: "available" } });
+  assert.deepEqual(r.said, { a: "available@" });
 });
 
 test("while Away the board keeps a log of cards that landed or were parked, from board facts", () => {
