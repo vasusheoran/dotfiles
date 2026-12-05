@@ -42,6 +42,7 @@ before(async () => {
 [ "$1 $2" = "task send" ] && [ -f "${join(dir, "sendfail")}" ] && exit 1
 [ "$1 $2 $4" = "task send lead" ] && [ -f "${join(dir, "slowsend")}" ] && sleep 1
 [ "$1 $2" = "task ls" ] && [ -f "${join(dir, "slowls")}" ] && sleep 1
+[ "$1 $2" = "task ls" ] && [ -f "${join(dir, "lsfail")}" ] && exit 1
 case "$1 $2" in "task ls") cat "${join(dir, "tasks.json")}";; "ask open") [ -f "${join(dir, "askdown")}" ] && exit 1; cat "${join(dir, "asks.json")}";; "ask pending") cat "${join(dir, "pending.jsonl")}";; "ask ask") echo a-50;; "ask answer") case "$*" in *"--key a"*) touch "${join(dir, "approved")}";; esac;; esac; exit 0`);
   fake("hc", `case "$1" in ls) [ -f "${join(dir, "leadbusy")}" ] && s=working || s=idle; echo '{"terminals":[{"address":"t1","name":"device-apps-lead","state":"live","status":"'$s'"},{"address":"t2","name":"device-apps-c2","state":"live","status":"working"},{"address":"t5","name":"device-apps-c5","state":"live","status":"blocked"},{"address":"t6","state":"live","status":"idle"},{"address":"t7","state":"live","status":"idle"},{"address":"t8","state":"live","status":"idle"}]}';; read) echo "screen of $2";; esac`);
   fake("gh", `case "$1 $2" in "project item-list") cat "${join(dir, "items.json")}";; "api graphql") cat "${join(dir, "epics.json")}";; "run view") [ ! -f "${join(dir, "rundown")}" ] && [ -f "${join(dir, "runs")}/$3.json" ] && cat "${join(dir, "runs")}/$3.json" || exit 1;; "pr view") [ -f "${join(dir, "ghdown")}" ] && exit 1; n=\${3##*/}; if [ -f "${join(dir, "prs")}/$n.json" ]; then cat "${join(dir, "prs")}/$n.json"; else cat "${join(dir, "pr.json")}"; fi;; "issue view") [ "$3" = 11 ] && printf %s '{"body":"Sort the categories.\\n\\nEnds when #12 is closed."}' || exit 1;; esac`);
@@ -306,7 +307,7 @@ test("a card waiting on the lead wakes it once; the clock file keeps since and t
   const s1 = await again();
   try {
     await s1.watch();
-    assert.deepEqual(sends(), ["work task send device-apps lead Board: c8 (Fuzz step): its PR is green and yours to land. Land it. c9 (Pricing copy): its PR is customer-facing. Raise its landing ask with a preview link."]);
+    assert.deepEqual(sends(), ["work task send device-apps lead Owner: Available. Board: c8 (Fuzz step): its PR is green and yours to land. Land it. c9 (Pricing copy): its PR is customer-facing. Raise its landing ask with a preview link."]);
     await s1.watch();
   } finally { s1.close(); }
   const c = readClock().clock["device-apps/c8"];
@@ -521,7 +522,7 @@ test("a card waiting on a run in progress is held in Working with no wake; a fin
     await s1.watch(); await s1.watch();
     const lines = readFileSync(log, "utf8").split("\n");
     assert.ok(lines.includes("gh run view 501 -R o/r --json status,conclusion"));
-    assert.deepEqual(lines.filter((l) => l.startsWith("work task send rollout lead ")), ["work task send rollout lead Board: c2 (Pager rules): the deploy finished: success. Close the card or act on it."]);
+    assert.deepEqual(lines.filter((l) => l.startsWith("work task send rollout lead ")), ["work task send rollout lead Owner: Available. Board: c2 (Pager rules): the deploy finished: success. Close the card or act on it."]);
     assert.equal(readClock().clock["rollout/c1"], undefined, "no clock while the run runs");
     assert.equal(readClock().runs["https://github.com/o/r/actions/runs/501"].status, "in_progress", "the desk reads the runs from the file");
     const ck = (await fetch(b + "/api/login", { method: "POST", headers: h, body: JSON.stringify({ pass: "open sesame" }) })).headers.get("set-cookie").split(";")[0];
@@ -574,7 +575,7 @@ test("Land refused for want of the lead's review record waits on the lead, wakes
     assert.equal((readClock().records?.["o/r#7"] ?? readClock().recordAdds?.["o/r#7"]).head, H, "kept in the clock file");
     writeFileSync(log, ""); await srv.watch(); await srv.watch();
     const sent = readFileSync(log, "utf8").split("\n").filter((l) => l.includes("Write the review record"));
-    assert.deepEqual(sent, [`work task send device-apps lead Board: Write the review record for o/r#7 at ${H} after a fresh review: work merge-ok write o/r 7 --head ${H} --verify <line> --verifier met --review ok. The owner's Merge is already recorded; the board lands it once the record exists.`]);
+    assert.deepEqual(sent, [`work task send device-apps lead Owner: Available. Board: Write the review record for o/r#7 at ${H} after a fresh review: work merge-ok write o/r 7 --head ${H} --verify <line> --verifier met --review ok. The owner's Merge is already recorded; the board lands it once the record exists.`]);
     assert.match(readFileSync(log, "utf8"), new RegExp(`^work merge-ok check o/r 7 ${H}$`, "m"));
     const s = await (await fetch(base + "/api/state", { headers: { cookie } })).json(), a = s.land.asks.find((x) => x.id === "a-9"), t = s.tasks[0];
     assert.deepEqual([a.prs[0].status, a.prs[0].why, a.record], ["record", "Waiting on the lead's review record", true]);
@@ -616,4 +617,127 @@ test("a record wait the desk added and the board landed in the same pass is not 
     assert.doesNotMatch(readFileSync(log, "utf8"), /merge-ok check|pr merge/);
     assert.equal(readClock().records?.["o/r#7"], undefined);
   } finally { s1.close(); rmSync(join(dir, "record"), { force: true }); writeFileSync(join(dir, "asks.json"), JSON.stringify(ASKS)); }
+});
+
+// owner presence (kuchbhi#1518)
+const presFile = () => join(dir, "handoffs", "tasks", ".presence.json");
+const ahead = () => new Date(Date.now() + 3 * 3600_000).toISOString().replace(/\.\d{3}Z$/, "Z");
+const signedIn = async (srv1) => {
+  const b = `http://127.0.0.1:${srv1.address().port}`, h = { "content-type": "application/json", origin: `http://127.0.0.1:${srv1.address().port}` };
+  const cookie = (await fetch(b + "/api/login", { method: "POST", headers: h, body: JSON.stringify({ pass: "open sesame" }) })).headers.get("set-cookie").split(";")[0];
+  return { get: async (path) => (await fetch(b + path, { headers: { cookie } })).json(), post: (path, body) => fetch(b + path, { method: "POST", headers: { ...h, cookie }, body: JSON.stringify(body) }) };
+};
+
+test("the phone sets the mode through task presence, and only Available or Away with a UTC end time", async () => {
+  const cookie = await login(); writeFileSync(log, ""); const u = ahead();
+  assert.equal((await post("/api/presence", { mode: "away", until: u }, { cookie })).status, 200);
+  assert.match(readFileSync(log, "utf8"), new RegExp(`^work task presence set away --until ${u}$`, "m"));
+  assert.equal((await post("/api/presence", { mode: "available" }, { cookie })).status, 200);
+  assert.match(readFileSync(log, "utf8"), /^work task presence set available$/m);
+  assert.equal((await post("/api/presence", { mode: "remote" }, { cookie })).status, 400);
+  assert.equal((await post("/api/presence", { mode: "away", until: "-x" }, { cookie })).status, 400);
+  assert.equal((await post("/api/presence", { mode: "away" })).status, 401);
+});
+
+test("the state carries the mode from its file, an end time in the past reads as Available, and Away shows the cap", async () => {
+  rmSync(clockFile(), { force: true }); // no Declines left by earlier tests: c7 is a Land card
+  writeFileSync(presFile(), JSON.stringify({ mode: "away", until: "2020-01-01T18:00:00Z", at: "2020-01-01T10:00:00Z" }));
+  // a settled ask (its one PR landed) waits on nobody
+  writeFileSync(join(dir, "asks.json"), JSON.stringify([...ASKS, { ...ASKS[0], id: "a-10", prs: [{ id: "a-10", repo: "o/r", pr: 8, head: H }] }]));
+  writeFileSync(join(dir, "prs", "8.json"), JSON.stringify({ state: "MERGED", headRefOid: H, statusCheckRollup: [] }));
+  const s1 = await quiet();
+  try {
+    const api = await signedIn(s1);
+    assert.equal((await api.get("/api/state")).owner.mode, "available");
+    const u = ahead(); writeFileSync(presFile(), JSON.stringify({ mode: "away", until: u, at: new Date().toISOString() }));
+    const st = await api.get("/api/state"), t = st.tasks[0];
+    assert.deepEqual([st.owner.mode, st.owner.until], ["away", u]);
+    assert.equal(t.capLine, "Waiting on you: 5 of 3 · new work starts only if it finishes without you", "the lead's goal, c2, c4, c7's Land and the landing ask a-9; a-10 landed");
+  } finally { s1.close(); rmSync(presFile(), { force: true }); writeFileSync(join(dir, "asks.json"), JSON.stringify(ASKS)); rmSync(join(dir, "prs", "8.json"), { force: true }); }
+});
+
+test("a mode change tells each open task's lead one line, once, and later wakes start with the mode", async () => {
+  rmSync(clockFile(), { force: true }); rmSync(presFile(), { force: true }); writeFileSync(log, "");
+  const s1 = await quiet();
+  try {
+    await s1.watch();
+    const told = () => readFileSync(log, "utf8").split("\n").filter((l) => / lead Owner: Away until \d\d:\d\d\. Keep working\./.test(l));
+    assert.deepEqual(told(), [], "the first look tells nobody");
+    writeFileSync(presFile(), JSON.stringify({ mode: "away", until: ahead(), at: new Date().toISOString() }));
+    await s1.watch(); await s1.watch();
+    assert.deepEqual(told().map((l) => l.split(" ")[3]), ["device-apps", "rollout"]);
+    const f = readClock(); delete f.clock["device-apps/c8"]; writeFileSync(clockFile(), JSON.stringify(f));
+  } finally { s1.close(); }
+  writeFileSync(log, "");
+  const s2 = await quiet();
+  try {
+    await s2.watch();
+    assert.ok(readFileSync(log, "utf8").split("\n").some((l) => /^work task send device-apps lead Owner: Away until \d\d:\d\d\. Board: c8 /.test(l)), "a wake starts with the mode");
+  } finally { s2.close(); rmSync(presFile(), { force: true }); }
+});
+
+test("a stored guess shows as a chip, and the return summary lists it with what waits, landed and was parked", async () => {
+  const from = new Date(Date.now() - 3600_000).toISOString(), to = new Date().toISOString();
+  const ts = JSON.parse(readFileSync(join(dir, "tasks.json"), "utf8"));
+  ts[0].cards.find((c) => c.id === "c8").guesses = [{ text: "the window stays 14 days", at: new Date(Date.now() - 1800_000).toISOString() }];
+  writeFileSync(join(dir, "tasks.json"), JSON.stringify(ts));
+  writeFileSync(presFile(), JSON.stringify({ mode: "available", until: null, at: to, last_away: { from, to } }));
+  rmSync(clockFile(), { force: true });
+  const s1 = await quiet();
+  try {
+    const st = await (await signedIn(s1)).get("/api/state"), t = st.tasks[0], c8 = [...t.needs, ...t.working, ...t.rest].find((c) => c.id === "c8");
+    assert.equal(c8.guess, "guess: the window stays 14 days");
+    assert.deepEqual(t.summary.decided.map((x) => [x.card, x.text]), [["c8", "the window stays 14 days"]]);
+    assert.equal(t.summary.waits.length, 5);
+    assert.deepEqual([t.summary.from, t.summary.to], [from, to]);
+    assert.equal(t.capLine, null, "no cap while Available");
+  } finally { s1.close(); writeFileSync(join(dir, "tasks.json"), JSON.stringify(TASKS)); rmSync(presFile(), { force: true }); }
+});
+
+test("a phone message to the lead starts with the owner's mode; a card's message does not", async () => {
+  const cookie = await login(); writeFileSync(log, "");
+  writeFileSync(presFile(), JSON.stringify({ mode: "away", until: null, at: new Date().toISOString() }));
+  try {
+    assert.equal((await post("/api/act", { action: "send", task: "device-apps", card: "lead", text: "Status?" }, { cookie })).status, 200);
+    assert.equal((await post("/api/act", { action: "send", task: "device-apps", card: "c2", text: "Status?" }, { cookie })).status, 200);
+    const l = readFileSync(log, "utf8");
+    assert.match(l, /^work task send device-apps lead Owner: Away\. Status\?$/m);
+    assert.match(l, /^work task send device-apps c2 Status\?$/m);
+  } finally { rmSync(presFile(), { force: true }); }
+});
+
+test("a mode line that fails waits out the wake backoff, and the clock file keeps only open tasks' said and seen", async () => {
+  rmSync(clockFile(), { force: true }); rmSync(presFile(), { force: true });
+  const s1 = await quiet();
+  try {
+    await s1.watch();
+    const f = readClock(); f.said.gone = "available@"; f.seen = { "device-apps@2026-12-05T10:00:00Z": "x", "gone@2026-12-05T10:00:00Z": "x" };
+    writeFileSync(clockFile(), JSON.stringify(f));
+  } finally { s1.close(); }
+  writeFileSync(presFile(), JSON.stringify({ mode: "away", until: null, at: new Date().toISOString() }));
+  writeFileSync(join(dir, "sendfail"), ""); writeFileSync(log, "");
+  const s2 = await quiet();
+  try {
+    await s2.watch(); await s2.watch();
+    const tries = readFileSync(log, "utf8").split("\n").filter((l) => /^work task send device-apps lead Owner: Away\. Keep working/.test(l));
+    assert.equal(tries.length, 1, "tried again only after its backoff");
+    const c = readClock();
+    assert.deepEqual(Object.keys(c.said).sort(), ["device-apps", "rollout"]);
+    assert.deepEqual(Object.keys(c.seen), ["device-apps@2026-12-05T10:00:00Z"]);
+  } finally { s2.close(); rmSync(join(dir, "sendfail"), { force: true }); rmSync(presFile(), { force: true }); }
+});
+
+test("a pass whose task read fails keeps what each lead was told and the dismissed summaries", async () => {
+  rmSync(clockFile(), { force: true }); rmSync(presFile(), { force: true });
+  const s1 = await quiet();
+  try {
+    await s1.watch();
+    const f = readClock(); f.seen = { "device-apps@2026-12-05T10:00:00Z": "x" }; writeFileSync(clockFile(), JSON.stringify(f));
+    writeFileSync(join(dir, "lsfail"), ""); await s1.watch(); rmSync(join(dir, "lsfail"));
+    writeFileSync(presFile(), JSON.stringify({ mode: "away", until: null, at: new Date().toISOString() })); writeFileSync(log, "");
+    await s1.watch();
+    const told = readFileSync(log, "utf8").split("\n").filter((l) => / lead Owner: Away\. Keep working\./.test(l)).map((l) => l.split(" ")[3]);
+    assert.deepEqual(told, ["device-apps", "rollout"], "the change is told after the failed read");
+    assert.deepEqual(Object.keys(readClock().seen), ["device-apps@2026-12-05T10:00:00Z"]);
+  } finally { s1.close(); rmSync(join(dir, "lsfail"), { force: true }); rmSync(presFile(), { force: true }); }
 });

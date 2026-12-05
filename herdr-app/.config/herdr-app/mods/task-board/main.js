@@ -8,7 +8,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, openOverlay, nextCommand, notify, theme, home } from "herdr";
-import { declineArgs, fileAddArgs, boardClock, markTold, wakeBackoff, clockStale, deskPrs, checksState, runRef, runDue, runRecord, COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, cliArgv, stuckStatus, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, waitLine, landCard } from "./lib.js";
+import { presenceOf, withOwner, leadArgs, ownerItems, capLine, awaySummary, untilOptions, guessChip, declineArgs, fileAddArgs, boardClock, markTold, wakeBackoff, clockStale, deskPrs, checksState, runRef, runDue, runRecord, COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, cliArgv, stuckStatus, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, waitLine, landCard } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, WHY_MS = 20_000, MCP_MS = 120_000, LAND_MS = 30_000;
@@ -220,7 +220,7 @@ export default class TaskBoard extends View {
     for (const w of r.wake) {
       if (own.failed[w.task]?.next > Date.now() || own.sending?.[w.task]) continue;
       (own.sending ??= {})[w.task] = true;
-      task(["send", w.task, "lead", w.text]).then((x) => {
+      task(["send", w.task, "lead", withOwner(w.text, this.pres())]).then((x) => {
         own.sending[w.task] = false;
         if (x?.code === 0) { markTold(own.clock, w.keys.filter((k) => own.clock[k]), at); delete own.failed[w.task]; return; }
         const n = (own.failed[w.task]?.n ?? 0) + 1; own.failed[w.task] = { n, next: Date.now() + wakeBackoff(n) };
@@ -235,8 +235,37 @@ export default class TaskBoard extends View {
 
   // the web server's clock file (kuchbhi#1474); a missing or broken file leaves the last read
   async readWaits() {
-    const r = await exec("cat", [`${home()}/handoffs/tasks/.waiting.json`]).catch(() => null);
+    const [r, p] = await Promise.all([`${home()}/handoffs/tasks/.waiting.json`, `${home()}/handoffs/tasks/.presence.json`].map((f) => exec("cat", [f]).catch(() => null)));
     try { if (r?.code === 0) this.waits = JSON.parse(r.stdout); } catch {}
+    // the owner's mode (kuchbhi#1518): no file is Available; its end time is checked on every read (pres())
+    try { this.presFile = p?.code === 0 ? JSON.parse(p.stdout) : null; } catch {}
+  }
+  pres() { return presenceOf(this.presFile, Date.now()); }
+
+  // the pill's menu: Available, or Away with an optional end time; task presence writes the one file
+  setPresence(cx, mode, until) {
+    this.presMenu = false; this.flash = "…";
+    task(["presence", "set", mode, ...(until ? ["--until", until] : [])]).then((r) => {
+      this.flash = r?.code === 0 ? `you are ${mode}` : `not set: ${lastLine(r)}`; this.readWaits().then(() => cx.notify());
+    });
+  }
+
+  // the pill: a green dot for Available, an amber one for Away, and the end time when one is set
+  pill(t) {
+    const p = this.pres(), hm = p.until ? new Date(p.until).toTimeString().slice(0, 5) : "";
+    return h_flex().id("pres").flex_none().gap(5).items_center().px(8).py(2).rounded(10).border_1().border_color(t.border).cursor_pointer()
+      .on_click((_e, cx) => { cx.stop_propagation(); this.presMenu = !this.presMenu; cx.notify(); })
+      .child(div().size(9).rounded(5).bg(p.mode === "away" ? t.accent : t.working)).when(!!hm, (e) => e.child(mono(11, t.accent, hm))).child(sans(10, t.dim, "▾"));
+  }
+
+  presMenuView(t) {
+    const p = this.pres(), row = (id, label, on, sel) => div().id(id).px(6).py(4).rounded(5).text_size(12).text_color(t.foreground).cursor_pointer()
+      .when(sel, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); on(cx); cx.notify(); }).child(label);
+    return v_flex().id("pres:menu").mx(10).mb(8).p(6).gap(1).rounded(8).border_1().border_color(t.border).bg(t.background)
+      .child(row("pres:av", `Available${p.mode === "available" ? " ✓" : ""}`, (cx) => this.setPresence(cx, "available"), p.mode === "available"))
+      .child(row("pres:aw", `Away${p.mode === "away" ? " ✓" : ""}`, (cx) => this.setPresence(cx, "away"), p.mode === "away"))
+      .child(div().my(4).border_t(1).border_color(t.border)).child(sans(11, t.dim, "Until (optional)").px(6))
+      .children(untilOptions(Date.now()).map((o, i) => row(`pres:u${i}`, o.label, (cx) => this.setPresence(cx, "away", o.until), false)));
   }
 
   // Land or Decline (hold: the owner's reason) on a card only the owner may land: lib.js landCard, the same chain as a landing ask
@@ -354,6 +383,29 @@ export default class TaskBoard extends View {
   prStates() { return deskPrs(this.tasks, this.prs, this.waits, this.fresh()).prs; }
   groups(t) { return columns(t, { terms: this.terms(), prs: this.prStates(), waits: (this.own ?? this.waits)?.clock ?? {}, declined: this.declined(), asks: this.land ?? [], runs: this.runStates() }); }
 
+  // back to Available: what happened in this task while the owner was away, from board facts (lib.js awaySummary), until dismissed
+  summaryView(t, tk, g) {
+    const p = this.pres(), la = p.last_away;
+    const key = `${tk.id}@${la?.to}`;
+    if (p.mode !== "available" || !la?.from || this.waits?.seen?.[key]) return div();
+    const s = awaySummary(tk, g, this.liveLand(), this.waits?.away ?? null, la), when = (x) => new Date(x).toTimeString().slice(0, 5);
+    if (!s.waits.length && !s.decided.length && !s.landed.length && !s.parked.length) return div();
+    const head = (text) => sans(12, t.foreground, text).font_semibold().pt(4);
+    const line = (text, ...btns) => h_flex().w_full().gap(6).items_center().child(sans(11, t.muted, text).flex_1().min_w(0)).children(btns);
+    const waitBtn = (x) => x.kind === "ask" ? this.btn(t, `sum:${x.id}`, "Land", (cx) => { const a = (this.land ?? []).find((y) => y.id === x.id); if (a) this.landAsk(a, cx); }, true)
+      : x.kind === "land" ? this.btn(t, `sum:${x.id}`, "Land", (cx) => { const c = tk.cards.find((y) => y.id === x.id); if (c) this.landOwner(tk, c, cx); }, true)
+      : this.btn(t, `sum:${x.id}`, x.gate?.kind === "question" ? "Answer" : "Open", () => this.select(x.id === "lead" ? "@lead" : x.id));
+    return v_flex().id("summary").w_full().gap(3).p(8).rounded(6).border_1().border_color(t.accent)
+      .child(h_flex().w_full().child(sans(12, t.accent, `While you were away (${when(la.from)} to ${when(la.to)})`).font_semibold().flex_1())
+        .child(this.btn(t, "sum:done", "Done", () => this.seen(key))))
+      .when(s.waits.length > 0, (e) => e.child(head(`Waits on you (${s.waits.length})`)).children(s.waits.map((x) => line(`${x.id === "lead" ? "Lead" : x.id} · ${x.title}${x.cards?.length ? ` · ${x.cards.length} cards wait on it` : ""}`, waitBtn(x)))))
+      .when(s.decided.length > 0, (e) => e.child(head("Decided by the lead (check these)")).children(s.decided.map((x, i) => line(`${x.card} · ${x.title}: built on the guess that ${x.text}`,
+        this.btn(t, `sum:ok${i}`, "Confirm", (cx) => this.act(["send", tk.id, x.card, `The owner confirms your guess: ${x.text}`], `confirmed ${x.card}`, cx)),
+        this.btn(t, `sum:ch${i}`, "Change", () => { this.reply = { task: tk.id, card: x.card, question: false }; this.answer.focus(); this.select(x.card); })))))
+      .when(s.landed.length > 0, (e) => e.child(head("Landed")).child(line(s.landed.map((x) => `${x.pr ?? x.card} ${x.title}`).join(" · "))))
+      .when(s.parked.length > 0, (e) => e.child(head("Parked")).children(s.parked.map((x) => line(`${x.card} · ${x.title}${x.note ? `: ${x.note}` : ""}`))));
+  }
+
   // the new-task box starts an ask that answers first (kuchbhi#1452); Start lead and Groom pass their line and start a lead
   start(cx, given) {
     const line = (given ?? this.newTask.value()).trim(); if (!line) return;
@@ -378,9 +430,18 @@ export default class TaskBoard extends View {
     this.act([r.question ? "answer" : "send", r.task, r.card, text], `sent to ${r.card}`, cx);
   }
 
+  // a dismissed summary stays dismissed after a reload: the clock file keeps it, and the web server carries it on
+  seen(key) {
+    const d = { [key]: new Date().toISOString() };
+    (this.waits ??= {}).seen = { ...this.waits.seen, ...d };
+    exec(...fileAddArgs(`${home()}/handoffs/tasks/.waiting.json`, "seen", d)).catch(() => null);
+  }
+  // the landing asks that still wait on the owner: one whose PRs all landed or are held is settled
+  liveLand() { return (this.land ?? []).filter((a) => !this.lv(a).settled); }
+
   act(args, ok, cx) {
     this.flash = "…"; cx.notify();
-    task(args).then((r) => { this.flash = r?.code === 0 ? ok : `failed: ${String(r?.stderr ?? "").trim().split("\n").pop()}`; this.poll(cx); });
+    task(leadArgs(args, this.pres())).then((r) => { this.flash = r?.code === 0 ? ok : `failed: ${String(r?.stderr ?? "").trim().split("\n").pop()}`; this.poll(cx); });
   }
 
   // the bigger goal every card works toward: agreed, waiting for your OK, or not proposed yet
@@ -675,6 +736,7 @@ export default class TaskBoard extends View {
       .child(sans(12, t.foreground, c.title).font_semibold().w_full().max_h(34).overflow_hidden())
       .when(kind === "command", (e) => e.child(sans(12, t.foreground, "Waiting at a prompt in its terminal, often a command to approve. Peek to answer it.").w_full()))
       .when(!!line, (e) => e.child(sans(11, { ci: t.working, run: t.working, stuck: t.blocked, land: t.foreground }[c.col] ?? t.accent, line).w_full()))
+      .when(!!guessChip(c), (e) => e.child(h_flex().child(h_flex().px(5).rounded(4).border_1().border_color(t.accent).child(mono(10, t.accent, guessChip(c)).truncate()))))
       .child(h_flex().w_full().gap(6).child(mono(10, t.dim, tag).flex_1().min_w(0).truncate()).when(c.col === "working", (e) => e.child(mono(10, t.dim, ago(c.created, Date.now())).flex_none())))
       .when(!!g && !!lastAnswer(c), (e) => e.child(sans(11, t.dim, lastAnswer(c)).w_full().truncate()))
       .when(!!g && kind !== "answer" && !ql, (e) => e.child(sans(12, t.foreground, `${g.kind}: ${open ? g.text : headline(g.text)}`).w_full()))
@@ -723,8 +785,9 @@ export default class TaskBoard extends View {
     const folded = !!this.folded, fold = this.btn(t, "fold", folded ? "»" : "«", () => { this.folded = !folded; });
     const list = v_flex().w(folded ? 44 : 240).flex_none().h_full().border_r(1).border_color(t.border).bg(t.chrome)
       .child(folded ? div().p(8).child(fold) : h_flex().w_full().gap(6).items_center().px(12).pt(10).pb(6)
-        .child(sans(13, t.foreground, "Tasks").font_semibold().flex_1())
+        .child(sans(13, t.foreground, "Tasks").font_semibold().flex_1()).child(this.pill(t))
         .child(this.btn(t, "next", "Next lead", (cx) => this.findNext(cx))).child(fold))
+      .when(!folded && !!this.presMenu, (e) => e.child(this.presMenuView(t)))
       .when(!folded, (e) => e.child(div().px(10).pb(8).child(Input.new(this.newTask).w_full().h(30).px(8).rounded(6).border_1().border_color(t.border).bg(t.background).text_size(12))))
       .when(!folded && !!this.next, (e) => e.child(this.nextList(t)))
       .child(v_flex().id("tasks").w_full().flex_1().min_h(0).overflow_y_scrollbar()
@@ -762,6 +825,8 @@ export default class TaskBoard extends View {
           this.mcp[tk.cwd].at = 0; this.readMcp(cx);
         }))))
       .when(!shut && !this.fresh(), (e) => e.child(sans(11, t.blocked, "Board server not running: this desk keeps the clock and wakes the leads").w_full().truncate()))
+      .when(!shut && !!capLine(ownerItems(tk, g, this.liveLand()), this.pres()), (e) => e.child(mono(11, t.accent, capLine(ownerItems(tk, g, this.liveLand()), this.pres()))))
+      .when(!shut, (e) => e.child(this.summaryView(t, tk, g)))
       .child(shut ? this.closedStrip(t, tk) : this.leadStrip(t, tk, lead, leadWhy));
     this.selKey = this.selId && this.selId !== "@lead" ? `${tk.id}/${this.selId}` : null;
     if (this.selId) (this.lastSel ??= {})[tk.id] = this.selId;
