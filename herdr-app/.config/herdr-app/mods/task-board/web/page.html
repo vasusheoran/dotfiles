@@ -140,13 +140,13 @@ const kindBadge = (kind, extra = "") => (KINDS[kind] ? `<div><span class="kind $
 
 // a card's open guesses, one check in Needs you (kuchbhi#1546): Confirm all, or Change with a reply; both go to the lead
 function checkRow(x) {
-  const meta = [x.id, x.state, x.issue, prNum(x)].filter(Boolean).join(" · "), open = S.checkOpen === x.id;
+  const meta = [x.id, x.state, x.issue, prNum(x)].filter(Boolean).join(" · "), open = S.checkOpen === x.id; // stays open until the check leaves, so a failed send keeps the text
   return `<div class="card chk">${kindBadge("check", ` · ${x.guesses.length} guess${x.guesses.length > 1 ? "es" : ""}`)}<div class="ttl">${esc(x.title)}</div>
     <div class="meta">${esc(meta)}</div>${x.pr ? `<div class="links"><a class="lk" href="${esc(x.pr)}" target="_blank" rel="noopener">↗ ${esc(prNum(x))}</a></div>` : ""}
     ${x.note ? `<div class="meta">${esc(x.note)}</div>` : ""}
     ${x.guesses.map((g) => `<div class="g">${g.n}. ${esc(g.text)} <span class="meta">· ${esc(hm(g.at))}</span></div>`).join("")}
-    ${open ? `<textarea id="box" placeholder="Your change, to the lead (name a guess by its number)"></textarea><div class="acts"><button class="btn" data-chk-cancel>Cancel</button><button class="btn go" data-chk-send="${esc(x.id)}">Send</button></div>`
-      : `<div class="acts"><button class="btn go" data-chk-ok="${esc(x.id)}">Confirm${x.guesses.length > 1 ? " all" : ""}</button><button class="btn" data-chk-change="${esc(x.id)}">Change…</button></div>`}</div>`;
+    ${open ? `<textarea id="box" placeholder="Your change, to the lead (name a guess by its number)"></textarea><div class="acts"><button class="btn" data-chk-cancel>Cancel</button><button class="btn go" data-chk-send="${esc(x.id)}" data-upto="${esc(x.upto)}">Send</button></div>`
+      : `<div class="acts"><button class="btn go" data-chk-ok="${esc(x.id)}" data-upto="${esc(x.upto)}">Confirm${x.guesses.length > 1 ? " all" : ""}</button><button class="btn" data-chk-change="${esc(x.id)}">Change…</button></div>`}</div>`;
 }
 
 function cardRow(c, need) {
@@ -402,10 +402,10 @@ document.addEventListener("click", (e) => {
   if ("backCard" in d) { S.view = "card"; return render(); }
   if (d.pres) return presPost({ mode: d.pres, ...(d.until ? { until: d.until } : {}) });
   if ("sumdone" in d) { try { localStorage.setItem(sumKey(t), "1"); } catch {} return render(); }
-  if (d.chkOk) return act({ action: "check", task: t.id, card: d.chkOk, how: "ok" }, "Confirmed; the lead is told", "stay");
+  if (d.chkOk) return act({ action: "check", task: t.id, card: d.chkOk, how: "ok", upto: d.upto }, "Confirmed; the lead is told", "stay");
   if (d.chkChange) { S.checkOpen = d.chkChange; return render(); }
   if ("chkCancel" in d) { S.checkOpen = null; return render(); }
-  if (d.chkSend) { if (!text) return toast("Write the change first", true); S.checkOpen = null; return act({ action: "check", task: t.id, card: d.chkSend, how: "change", text }, "Sent to the lead", "stay"); }
+  if (d.chkSend) { if (!text) return toast("Write the change first", true); return act({ action: "check", task: t.id, card: d.chkSend, how: "change", text, upto: d.upto }, "Sent to the lead", "stay"); }
   if (d.nav) { S.view = d.nav; S.card = null; S.groom = false; if (d.nav === "next" && S.next?.state !== "ready") loadNext(); return render(); }
   if ("nextReload" in d) return loadNext();
   if ("stuck" in d) { S.nextOpen = !S.nextOpen; return render(); }

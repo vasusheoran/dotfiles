@@ -1464,9 +1464,10 @@ test("a card with open guesses is one check for the owner, done or parked too, w
       { text: "icon IF", at: "2026-12-05T07:49:14Z", check: { by: "owner", ok: true, at: "x" } }, { text: "note under the row", at: "2026-12-05T07:49:14Z" }, { text: "Business keeps two", at: "2026-12-05T07:49:15Z" }] }),
     card({ id: "c5", title: "No guesses" }), card({ id: "c6", title: "All answered", guesses: [{ text: "a", at: "1", check: { by: "owner", ok: false, reply: "no" } }] })] };
   assert.deepEqual(checkItems(task), [
-    { kind: "check", id: "c4", title: "Character.AI", state: "parked", issue: "o/r#1260", pr: null, note: "resume 15 Dec", guesses: [{ n: 1, text: "not wound down", at: "2026-12-05T07:45:58Z" }] },
+    { kind: "check", id: "c4", title: "Character.AI", state: "parked", issue: "o/r#1260", pr: null, note: "resume 15 Dec", guesses: [{ n: 1, text: "not wound down", at: "2026-12-05T07:45:58Z" }], upto: "2026-12-05T07:45:58Z" },
     { kind: "check", id: "c12", title: "FB and IG", state: "done", issue: null, pr: "https://github.com/o/r/pull/1530", note: null,
-      guesses: [{ n: 1, text: "note under the row", at: "2026-12-05T07:49:14Z" }, { n: 2, text: "Business keeps two", at: "2026-12-05T07:49:15Z" }] }]);
+      guesses: [{ n: 1, text: "note under the row", at: "2026-12-05T07:49:14Z" }, { n: 2, text: "Business keeps two", at: "2026-12-05T07:49:15Z" }],
+      upto: "2026-12-05T07:49:15Z" }], "upto: the newest guess shown, so a guess added later is not answered unseen");
   const g = columns(task, {});
   assert.deepEqual(ownerItems(task, g, []), [], "checks never count toward the Away cap");
 });

@@ -363,8 +363,8 @@ export default class TaskBoard extends View {
       .when(!!x.note, (e) => e.child(sans(11, t.muted, x.note).w_full()))
       .children(x.guesses.map((g) => sans(12, t.foreground, `${g.n}. ${g.text} · ${when(g.at)}`).w_full()))
       .child(h_flex().w_full().flex_wrap().gap(4)
-        .child(this.btn(t, `${id}:ok`, n > 1 ? "Confirm all" : "Confirm", (cx) => this.act(["card", "check", tk.id, x.id, "ok"], `confirmed ${x.id}; the lead is told`, cx), true))
-        .child(this.btn(t, `${id}:ch`, "Change…", () => { this.reply = { task: tk.id, card: x.id, check: true }; this.answer.focus(); }))
+        .child(this.btn(t, `${id}:ok`, n > 1 ? "Confirm all" : "Confirm", (cx) => this.act(["card", "check", tk.id, x.id, "ok", "--upto", x.upto], `confirmed ${x.id}; the lead is told`, cx), true))
+        .child(this.btn(t, `${id}:ch`, "Change…", () => { this.reply = { task: tk.id, card: x.id, check: true, upto: x.upto }; this.answer.focus(); }))
         .when(!!x.pr, (e) => e.child(this.btn(t, `${id}:pr`, `↗ #${String(x.pr).split("/").pop()}`, () => exec("open", [x.pr])))))
       .when(this.reply?.check && this.reply?.task === tk.id && this.reply?.card === x.id, (e) => e.child(sans(11, t.accent, "Your change, to the lead (name a guess by its number). Type, then ↵")).child(this.replyBox(t)));
   }
@@ -442,7 +442,7 @@ export default class TaskBoard extends View {
       return askCmd(["answer", r.land, "--key", "b", "--by", "owner", "--via", "screen", "--note", text])
         .then((x) => { this.flash = x?.code === 0 ? `held: ${r.title}` : `failed: ${lastLine(x)}`; this.landAt = 0; this.readLand(cx); cx.notify(); });
     }
-    if (r.check) return this.act(["card", "check", r.task, r.card, "change", text], `sent your change on ${r.card} to the lead`, cx);
+    if (r.check) return this.act(["card", "check", r.task, r.card, "change", text, "--upto", r.upto], `sent your change on ${r.card} to the lead`, cx);
     this.act([r.question ? "answer" : "send", r.task, r.card, text], `sent to ${r.card}`, cx);
   }
 
@@ -722,7 +722,7 @@ export default class TaskBoard extends View {
   card(t, tk, c) {
     const key = `${tk.id}/${c.id}`, why = this.why[key]?.text ?? "", g = c.gate, q = g?.kind === "question";
     const line = waitLine(c, Date.now()), tag = c.col === "parked" ? COL_TEXT.parked : c.issue ?? (c.reason ? "new" : "");
-    const replying = c.id !== "lead" && this.reply?.task === tk.id && this.reply?.card === c.id, open = !!this.expanded?.[key], links = gateLinks(g?.text), long = !!g && headline(g.text) !== g.text.trim();
+    const replying = c.id !== "lead" && !this.reply?.check && this.reply?.task === tk.id && this.reply?.card === c.id, open = !!this.expanded?.[key], links = gateLinks(g?.text), long = !!g && headline(g.text) !== g.text.trim();
     const acts = [];
     if (tk.state !== "open") return this.closedCard(t, tk, c, tag);
     const ql = questionsLeft(g), kind = askKind(c), ans = kind === "answer" ? answerParts(g.text) : null, more = ans ? !!ans.details || gateCommands(g.text).length > 0 : long;
@@ -811,7 +811,7 @@ export default class TaskBoard extends View {
           .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.openOverview(this.parked.key, this.parked.title, cx))
           .child(sans(12, t.muted, this.parked.title).w_full().truncate()).child(mono(10, t.accent, "not started · click to see it"))))
         .children(this.tasks.map((x) => {
-        const xs = Object.values(this.groups(x)).flat(), badge = taskBadge([...xs.map((c) => c.col), ...landFor(x.line, this.land ?? [], xs).map((a) => this.lv(a)).filter((v) => !v.settled).map((v) => (v.record && !v.stuck ? "working" : "needs"))]), dot = { needs: t.accent, working: t.working }[badge] ?? t.dim;
+        const xs = Object.values(this.groups(x)).flat(), badge = taskBadge([...xs.map((c) => c.col), ...checkItems(x).map(() => "needs"), ...landFor(x.line, this.land ?? [], xs).map((a) => this.lv(a)).filter((v) => !v.settled).map((v) => (v.record && !v.stuck ? "working" : "needs"))]), dot = { needs: t.accent, working: t.working }[badge] ?? t.dim;
         return h_flex().id(`task:${x.id}`).w_full().px(folded ? 18 : 12).py(7).gap(8).items_center().cursor_pointer().when(x.id === this.sel, (e) => e.bg(t.selected))
           .on_click((_e, cx) => { this.pickTask(x.id); cx.notify(); })
           .child(div().size(8).flex_none().rounded(4).bg(dot)).when(!folded, (e) => e.child(sans(12, t.foreground, x.line).flex_1().min_w(0).truncate()));

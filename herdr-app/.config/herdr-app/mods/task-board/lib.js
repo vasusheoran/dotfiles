@@ -855,4 +855,5 @@ export const guessChip = (c) => { const g = openGuesses(c).at(-1); return g ? `g
 // a card's guesses the owner has not answered are one check in Needs you, whatever the card's state (kuchbhi#1546); numbered
 // as task card check quotes them to the lead. Checks never block work and never count toward the Away cap (ownerItems).
 export const checkItems = (task) => (task.cards ?? []).filter((c) => openGuesses(c).length).map((c) => ({ kind: "check", id: c.id, title: c.title,
-  state: c.state ?? null, issue: c.issue ?? null, pr: c.pr ?? null, note: c.note ?? null, guesses: openGuesses(c).map((x, i) => ({ n: i + 1, text: x.text, at: x.at })) }));
+  state: c.state ?? null, issue: c.issue ?? null, pr: c.pr ?? null, note: c.note ?? null, guesses: openGuesses(c).map((x, i) => ({ n: i + 1, text: x.text, at: x.at })),
+  upto: openGuesses(c).map((x) => x.at).sort().at(-1) }));
