@@ -42,6 +42,7 @@ before(async () => {
 [ "$1 $2" = "task send" ] && [ -f "${join(dir, "sendfail")}" ] && exit 1
 [ "$1 $2 $4" = "task send lead" ] && [ -f "${join(dir, "slowsend")}" ] && sleep 1
 [ "$1 $2" = "task ls" ] && [ -f "${join(dir, "slowls")}" ] && sleep 1
+[ "$1 $2" = "task ls" ] && [ -f "${join(dir, "lsfail")}" ] && exit 1
 case "$1 $2" in "task ls") cat "${join(dir, "tasks.json")}";; "ask open") [ -f "${join(dir, "askdown")}" ] && exit 1; cat "${join(dir, "asks.json")}";; "ask pending") cat "${join(dir, "pending.jsonl")}";; "ask ask") echo a-50;; "ask answer") case "$*" in *"--key a"*) touch "${join(dir, "approved")}";; esac;; esac; exit 0`);
   fake("hc", `case "$1" in ls) [ -f "${join(dir, "leadbusy")}" ] && s=working || s=idle; echo '{"terminals":[{"address":"t1","name":"device-apps-lead","state":"live","status":"'$s'"},{"address":"t2","name":"device-apps-c2","state":"live","status":"working"},{"address":"t5","name":"device-apps-c5","state":"live","status":"blocked"},{"address":"t6","state":"live","status":"idle"},{"address":"t7","state":"live","status":"idle"},{"address":"t8","state":"live","status":"idle"}]}';; read) echo "screen of $2";; esac`);
   fake("gh", `case "$1 $2" in "project item-list") cat "${join(dir, "items.json")}";; "api graphql") cat "${join(dir, "epics.json")}";; "run view") [ ! -f "${join(dir, "rundown")}" ] && [ -f "${join(dir, "runs")}/$3.json" ] && cat "${join(dir, "runs")}/$3.json" || exit 1;; "pr view") [ -f "${join(dir, "ghdown")}" ] && exit 1; n=\${3##*/}; if [ -f "${join(dir, "prs")}/$n.json" ]; then cat "${join(dir, "prs")}/$n.json"; else cat "${join(dir, "pr.json")}"; fi;; "issue view") [ "$3" = 11 ] && printf %s '{"body":"Sort the categories.\\n\\nEnds when #12 is closed."}' || exit 1;; esac`);
@@ -724,4 +725,19 @@ test("a mode line that fails waits out the wake backoff, and the clock file keep
     assert.deepEqual(Object.keys(c.said).sort(), ["device-apps", "rollout"]);
     assert.deepEqual(Object.keys(c.seen), ["device-apps@2026-12-05T10:00:00Z"]);
   } finally { s2.close(); rmSync(join(dir, "sendfail"), { force: true }); rmSync(presFile(), { force: true }); }
+});
+
+test("a pass whose task read fails keeps what each lead was told and the dismissed summaries", async () => {
+  rmSync(clockFile(), { force: true }); rmSync(presFile(), { force: true });
+  const s1 = await quiet();
+  try {
+    await s1.watch();
+    const f = readClock(); f.seen = { "device-apps@2026-12-05T10:00:00Z": "x" }; writeFileSync(clockFile(), JSON.stringify(f));
+    writeFileSync(join(dir, "lsfail"), ""); await s1.watch(); rmSync(join(dir, "lsfail"));
+    writeFileSync(presFile(), JSON.stringify({ mode: "away", until: null, at: new Date().toISOString() })); writeFileSync(log, "");
+    await s1.watch();
+    const told = readFileSync(log, "utf8").split("\n").filter((l) => / lead Owner: Away\. Keep working\./.test(l)).map((l) => l.split(" ")[3]);
+    assert.deepEqual(told, ["device-apps", "rollout"], "the change is told after the failed read");
+    assert.deepEqual(Object.keys(readClock().seen), ["device-apps@2026-12-05T10:00:00Z"]);
+  } finally { s1.close(); rmSync(join(dir, "lsfail"), { force: true }); rmSync(presFile(), { force: true }); }
 });

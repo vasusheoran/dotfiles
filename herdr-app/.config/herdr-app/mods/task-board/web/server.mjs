@@ -34,7 +34,9 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
   passFile = join(homedir(), ".config", "task-board-web", "pass.hash"), roots = [join(homedir(), "workspace"), join(homedir(), "handoffs")],
   path = [join(homedir(), ".local", "bin"), "/opt/homebrew/bin", join(homedir(), ".local", "share", "fnm", "aliases", "default", "bin"), "/usr/local/bin", "/usr/bin", "/bin"].join(":"), tickMs = 300_000, watchMs = 30_000, beatMs = 60_000 } = {}) {
   const env = { ...process.env, PATH: path, HOME: home }, sessions = new Sessions();
-  const tasks = async () => { const r = await run("work", ["task", "ls"], env); try { return JSON.parse(r.stdout).filter((t) => t.state === "open"); } catch { return []; } };
+  // null when the read fails, so a pass can tell "no tasks" from "could not read them"
+  const readTasks = async () => { const r = await run("work", ["task", "ls"], env); if (r.code !== 0) return null; try { return JSON.parse(r.stdout).filter((t) => t.state === "open"); } catch { return null; } };
+  const tasks = async () => (await readTasks()) ?? [];
   const terms = async () => {
     const r = await run("hc", ["ls", "--json"], env); let list = [];
     try { list = JSON.parse(r.stdout).terminals ?? []; } catch {}
@@ -171,7 +173,7 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
   const openAsks = async () => (await landData()).asks;
   const pass = async () => {
     await stamp();
-    const [ts, tm, landed] = await Promise.all([tasks(), terms(), landData()]), asks = landed.asks, got = {};
+    const [read, tm, landed] = await Promise.all([readTasks(), terms(), landData()]), ts = read ?? [], asks = landed.asks, got = {};
     const urls = [...new Set(ts.flatMap((t) => t.cards.filter((c) => /^https:\/\/github\.com\//.test(c.pr ?? "") && c.state !== "done" && c.state !== "parked").map((c) => c.pr)))];
     await Promise.all(urls.map(async (u) => { const f = await prFacts(u); if (f) got[u] = f; }));
     // the runs cards are kept open for (task card wait), read like the PRs; a finished run is never read again
@@ -189,7 +191,8 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
     // the lead's review record: its entries join the clock, its wakes the others
     const rc = recordClock({ records, asks, tasks: ts, terms: tm, prev: clock, at });
     Object.assign(r.clock, rc.clock); r.wake.push(...rc.wake);
-    const p = presence(), pt = presenceTells({ tasks: ts, terms: tm, said: told, p });
+    // a failed task read tells nobody and keeps what each lead was told and the dismissed summaries
+    const p = presence(), pt = read ? presenceTells({ tasks: ts, terms: tm, said: told, p }) : { tell: [], said: told };
     for (const x of pt.tell) {
       // a line that failed stays untold and waits out the wakes' backoff
       const k = `mode:${x.task}`;
@@ -199,7 +202,7 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
       pt.said[x.task] = told[x.task]; const n = (failed[k]?.n ?? 0) + 1; failed[k] = { n, next: Date.now() + wakeBackoff(n) };
       console.error(`presence ${x.task} (exit ${y.code}, try ${n}): ${y.stderr.trim()}`);
     }
-    told = pt.said; openIds = new Set(ts.map((t) => t.id));
+    told = pt.said; if (read) openIds = new Set(ts.map((t) => t.id));
     for (const w of r.wake) {
       // a wake that failed waits out its backoff (30s, 2m, 10m, then 30m) instead of trying every pass
       if (failed[w.task]?.next > Date.now()) continue;
