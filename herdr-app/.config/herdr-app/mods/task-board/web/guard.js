@@ -29,6 +29,14 @@ export function cardOf(b) {
   return TASK.test(b?.task ?? "") && /^c\d{1,4}$/.test(b?.card ?? "") ? { task: b.task, card: b.card } : null;
 }
 
+// the task command that sets the owner's mode (kuchbhi#1518): Available, or Away with an optional UTC end time to the second
+export function presenceArgs(b) {
+  if (b?.mode === "available") return ["presence", "set", "available"];
+  if (b?.mode !== "away") return null;
+  if (b.until == null || b.until === "") return ["presence", "set", "away"];
+  return typeof b.until === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(b.until) ? ["presence", "set", "away", "--until", b.until] : null;
+}
+
 // the real path of a file inside one of the roots, or null: links are followed first, then checked
 export function safeFile(p, roots) {
   if (typeof p !== "string" || !isAbsolute(p)) return null;

@@ -9,10 +9,11 @@ import { homedir } from "node:os";
 import { join, dirname, extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { pipeline } from "node:stream";
-import { actArgs, cardOf, safeFile, hashPass, checkPass, Sessions, originOk, peerOk, clientAddr, safeHref } from "./guard.js";
+import { actArgs, presenceArgs, cardOf, safeFile, hashPass, checkPass, Sessions, originOk, peerOk, clientAddr, safeHref } from "./guard.js";
 import { columns, gateLinks, gateCommands, headline, lastAnswer, leadState, lastActivity, whyText, fullText, logPath,
   nextLeads, stuckEpics, epicSubs, EPICS_QUERY, landView, land, leadOverview, bodyParts, askKind, landFor, answerParts,
-  checksState, landWho, hookInput, hookVerdict, prRef, boardClock, waitLine, landCard, markTold, wakeBackoff, takeTold, recordClock, runRef, runDue, runRecord } from "../lib.js";
+  checksState, landWho, hookInput, hookVerdict, prRef, boardClock, waitLine, landCard, markTold, wakeBackoff, takeTold, recordClock, runRef, runDue, runRecord,
+  presenceOf, withOwner, presenceTells, ownerItems, capLine, awayLog, awaySummary, guessChip, untilOptions } from "../lib.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const TYPES = { ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -79,9 +80,14 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
   const WAIT_FILE = join(home, "handoffs", "tasks", ".waiting.json"), LOCK = `${WAIT_FILE}.lock`, PR_MS = 60_000, WHO_MS = 600_000;
   // records: PRs of approved landing asks the hook refused only for want of the lead's review record ({ref: {ask, repo, pr, head, at}})
   let clock = {}, facts = {}, prevCols = null, declined = {}, runs = {}, records = {};
+  // owner presence (kuchbhi#1518): the mode is read from its file on every use, so an end time lapses with no timer; told = what
+  // each task's lead was last told of it; away = the away log the return summary reads
+  const PRESENCE = join(home, "handoffs", "tasks", ".presence.json");
+  const presence = () => { try { return presenceOf(JSON.parse(readFileSync(PRESENCE, "utf8"))); } catch { return presenceOf(null); } };
+  let told = null, away = null;
   const readFile = () => { try { return JSON.parse(readFileSync(WAIT_FILE, "utf8")); } catch { return {}; } };
   const prRead = {}, whoOf = {}, failed = {}, runRead = {};
-  { const f = readFile(); clock = f.clock ?? {}; declined = f.declined ?? {}; prevCols = f.cols ?? null; records = { ...f.records, ...f.recordAdds };
+  { const f = readFile(); clock = f.clock ?? {}; declined = f.declined ?? {}; prevCols = f.cols ?? null; records = { ...f.records, ...f.recordAdds }; told = f.said ?? null; away = f.away ?? null;
     // the last facts stand in until GitHub answers, so an unreadable GitHub at start moves no card and wakes nobody
     for (const [u, x] of Object.entries(f.prs ?? {})) prRead[u] = { at: 0, f: x };
     // each saved run fact keeps when it was read, so it still answers its wait while GitHub is unreachable at start
@@ -105,7 +111,7 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
   const save = (at) => edit((f) => {
     Object.assign(declined, f.adds ?? {}); clock = takeTold(clock, f.toldAdds);
     for (const [ref, r] of Object.entries(f.recordAdds ?? {})) if (!(ended[ref] >= r.at)) records[ref] = r;
-    return { at, prs: facts, runs, clock, cols: prevCols, declined, records };
+    return { at, prs: facts, runs, clock, cols: prevCols, declined, records, said: told, away };
   });
   // the time a pass starts, so a long pass never reads as a stopped server to the desk
   const stamp = () => edit((f) => ({ ...f, at: new Date().toISOString() }));
@@ -181,14 +187,21 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
     // the lead's review record: its entries join the clock, its wakes the others
     const rc = recordClock({ records, asks, tasks: ts, terms: tm, prev: clock, at });
     Object.assign(r.clock, rc.clock); r.wake.push(...rc.wake);
+    const p = presence(), pt = presenceTells({ tasks: ts, terms: tm, said: told, p });
+    for (const x of pt.tell) {
+      const y = await run("work", ["task", "send", x.task, "lead", x.text], env);
+      if (y.code !== 0) { pt.said[x.task] = told[x.task]; console.error(`presence ${x.task} (exit ${y.code}): ${y.stderr.trim()}`); } // told on a later pass
+    }
+    told = pt.said;
     for (const w of r.wake) {
       // a wake that failed waits out its backoff (30s, 2m, 10m, then 30m) instead of trying every pass
       if (failed[w.task]?.next > Date.now()) continue;
-      const x = await run("work", ["task", "send", w.task, "lead", w.text], env);
+      const x = await run("work", ["task", "send", w.task, "lead", withOwner(w.text, p)], env);
       if (x.code === 0) { markTold(r.clock, w.keys, at); delete failed[w.task]; continue; }
       const n = (failed[w.task]?.n ?? 0) + 1; failed[w.task] = { n, next: Date.now() + wakeBackoff(n) };
       console.error(`wake ${w.task} (exit ${x.code}, try ${n}): ${x.stderr.trim()}`);
     }
+    away = awayLog(away, r.cols, prevCols, p, at);
     facts = got; runs = ran; clock = r.clock; prevCols = r.cols; declined = r.declined;
     await save(at);
   };
@@ -203,8 +216,8 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
 
   async function state() {
     await first;
-    const [ts, tm] = await Promise.all([tasks(), terms()]), asks = await landList(), raw = await openAsks(), now = Date.now();
-    return { at: now, land: { running: landing, last: landLast, asks },
+    const [ts, tm] = await Promise.all([tasks(), terms()]), asks = await landList(), raw = await openAsks(), now = Date.now(), p = presence();
+    return { at: now, owner: { ...p, options: untilOptions(now) }, land: { running: landing, last: landLast, asks },
       tasks: await Promise.all(ts.map(async (t) => {
       const g = columns(t, { terms: tm, prs: facts, waits: clock, declined, asks: raw, runs, now });
       const gateOf = (x) => (x ? { kind: x.kind, text: x.text, at: x.at, headline: headline(x.text), links: gateLinks(x.text).map((l) => ({ label: l.label, href: safeHref(l.url) })).filter((l) => l.href), commands: gateCommands(x.text),
@@ -213,10 +226,12 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
         const words = c.id === "lead" ? null : await said(t.cwd, c.session);
         return { id: c.id, title: c.title, issue: c.issue ?? null, col: c.col, terminal: c.terminal ?? null, name: tm[c.terminal]?.name ?? null,
           now: words ? whyText(words, "") : "", lastAnswer: lastAnswer(c), note: c.note ?? null, pr: /^https:\/\//i.test(c.pr ?? "") ? c.pr : null,
-          gate: gateOf(c.gate), kind: askKind(c), line: waitLine(c, now) };
+          gate: gateOf(c.gate), kind: askKind(c), line: waitLine(c, now), guess: guessChip(c) };
       };
       const lead = tm[t.lead?.terminal], leadSaid = await said(t.cwd, t.lead?.session);
-      return { id: t.id, kind: t.kind ?? "lead", line: t.line, cwd: t.cwd, finish: t.finish || null, proposed: t.lead?.gate?.kind === "finish" ? t.lead.gate.text : null,
+      // while Away, how many items wait on the owner (of 3); back to Available, what happened while away, from board facts
+      const items = ownerItems(t, g, raw), summary = p.mode === "available" && p.last_away?.from ? awaySummary(t, g, raw, away, p.last_away) : null;
+      return { id: t.id, kind: t.kind ?? "lead", capLine: capLine(items, p), summary, line: t.line, cwd: t.cwd, finish: t.finish || null, proposed: t.lead?.gate?.kind === "finish" ? t.lead.gate.text : null,
         // an ask waiting on the lead's review record sits in Working until its 30 minutes are up
         lands: landFor(t.line, asks, Object.values(g).flat()).filter((a) => !a.record || a.stuck).map((a) => a.id),
         landsWorking: landFor(t.line, asks, Object.values(g).flat()).filter((a) => a.record && !a.stuck).map((a) => a.id), lead: { terminal: t.lead?.terminal ?? null, name: lead?.name ?? null, state: leadState(lead), message: leadSaid ? fullText(leadSaid) : "" },
@@ -270,6 +285,12 @@ export async function start({ host = "192.168.29.140", port = 8770, allow = ["19
         if (!ts.some((x) => x.lead?.terminal === t || x.cards.some((c) => c.terminal === t))) return send(res, 404, { error: "no such session in an open task" });
         const r = await run("hc", ["read", t, "--lines", "60"], env);
         return send(res, r.code === 0 ? 200 : 502, r.stdout, "text/plain; charset=utf-8");
+      }
+      if (req.method === "POST" && url.pathname === "/api/presence") {
+        const args = presenceArgs(await body(req));
+        if (!args) return send(res, 400, { error: "the mode is available or away, with an optional UTC end time" });
+        const r = await run("work", ["task", ...args], env);
+        return send(res, r.code === 0 ? 200 : 409, r.code === 0 ? { ok: true } : { error: r.stderr.trim().split("\n").pop() || "not set" });
       }
       if (req.method === "POST" && url.pathname === "/api/act") {
         const b = await body(req), args = actArgs(b);

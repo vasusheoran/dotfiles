@@ -306,7 +306,7 @@ test("a card waiting on the lead wakes it once; the clock file keeps since and t
   const s1 = await again();
   try {
     await s1.watch();
-    assert.deepEqual(sends(), ["work task send device-apps lead Board: c8 (Fuzz step): its PR is green and yours to land. Land it. c9 (Pricing copy): its PR is customer-facing. Raise its landing ask with a preview link."]);
+    assert.deepEqual(sends(), ["work task send device-apps lead Owner: Available. Board: c8 (Fuzz step): its PR is green and yours to land. Land it. c9 (Pricing copy): its PR is customer-facing. Raise its landing ask with a preview link."]);
     await s1.watch();
   } finally { s1.close(); }
   const c = readClock().clock["device-apps/c8"];
@@ -521,7 +521,7 @@ test("a card waiting on a run in progress is held in Working with no wake; a fin
     await s1.watch(); await s1.watch();
     const lines = readFileSync(log, "utf8").split("\n");
     assert.ok(lines.includes("gh run view 501 -R o/r --json status,conclusion"));
-    assert.deepEqual(lines.filter((l) => l.startsWith("work task send rollout lead ")), ["work task send rollout lead Board: c2 (Pager rules): the deploy finished: success. Close the card or act on it."]);
+    assert.deepEqual(lines.filter((l) => l.startsWith("work task send rollout lead ")), ["work task send rollout lead Owner: Available. Board: c2 (Pager rules): the deploy finished: success. Close the card or act on it."]);
     assert.equal(readClock().clock["rollout/c1"], undefined, "no clock while the run runs");
     assert.equal(readClock().runs["https://github.com/o/r/actions/runs/501"].status, "in_progress", "the desk reads the runs from the file");
     const ck = (await fetch(b + "/api/login", { method: "POST", headers: h, body: JSON.stringify({ pass: "open sesame" }) })).headers.get("set-cookie").split(";")[0];
@@ -574,7 +574,7 @@ test("Land refused for want of the lead's review record waits on the lead, wakes
     assert.equal((readClock().records?.["o/r#7"] ?? readClock().recordAdds?.["o/r#7"]).head, H, "kept in the clock file");
     writeFileSync(log, ""); await srv.watch(); await srv.watch();
     const sent = readFileSync(log, "utf8").split("\n").filter((l) => l.includes("Write the review record"));
-    assert.deepEqual(sent, [`work task send device-apps lead Board: Write the review record for o/r#7 at ${H} after a fresh review: work merge-ok write o/r 7 --head ${H} --verify <line> --verifier met --review ok. The owner's Merge is already recorded; the board lands it once the record exists.`]);
+    assert.deepEqual(sent, [`work task send device-apps lead Owner: Available. Board: Write the review record for o/r#7 at ${H} after a fresh review: work merge-ok write o/r 7 --head ${H} --verify <line> --verifier met --review ok. The owner's Merge is already recorded; the board lands it once the record exists.`]);
     assert.match(readFileSync(log, "utf8"), new RegExp(`^work merge-ok check o/r 7 ${H}$`, "m"));
     const s = await (await fetch(base + "/api/state", { headers: { cookie } })).json(), a = s.land.asks.find((x) => x.id === "a-9"), t = s.tasks[0];
     assert.deepEqual([a.prs[0].status, a.prs[0].why, a.record], ["record", "Waiting on the lead's review record", true]);
@@ -616,4 +616,76 @@ test("a record wait the desk added and the board landed in the same pass is not 
     assert.doesNotMatch(readFileSync(log, "utf8"), /merge-ok check|pr merge/);
     assert.equal(readClock().records?.["o/r#7"], undefined);
   } finally { s1.close(); rmSync(join(dir, "record"), { force: true }); writeFileSync(join(dir, "asks.json"), JSON.stringify(ASKS)); }
+});
+
+// owner presence (kuchbhi#1518)
+const presFile = () => join(dir, "handoffs", "tasks", ".presence.json");
+const ahead = () => new Date(Date.now() + 3 * 3600_000).toISOString().replace(/\.\d{3}Z$/, "Z");
+const signedIn = async (srv1) => {
+  const b = `http://127.0.0.1:${srv1.address().port}`, h = { "content-type": "application/json", origin: `http://127.0.0.1:${srv1.address().port}` };
+  const cookie = (await fetch(b + "/api/login", { method: "POST", headers: h, body: JSON.stringify({ pass: "open sesame" }) })).headers.get("set-cookie").split(";")[0];
+  return { get: async (path) => (await fetch(b + path, { headers: { cookie } })).json(), post: (path, body) => fetch(b + path, { method: "POST", headers: { ...h, cookie }, body: JSON.stringify(body) }) };
+};
+
+test("the phone sets the mode through task presence, and only Available or Away with a UTC end time", async () => {
+  const cookie = await login(); writeFileSync(log, ""); const u = ahead();
+  assert.equal((await post("/api/presence", { mode: "away", until: u }, { cookie })).status, 200);
+  assert.match(readFileSync(log, "utf8"), new RegExp(`^work task presence set away --until ${u}$`, "m"));
+  assert.equal((await post("/api/presence", { mode: "available" }, { cookie })).status, 200);
+  assert.match(readFileSync(log, "utf8"), /^work task presence set available$/m);
+  assert.equal((await post("/api/presence", { mode: "remote" }, { cookie })).status, 400);
+  assert.equal((await post("/api/presence", { mode: "away", until: "-x" }, { cookie })).status, 400);
+  assert.equal((await post("/api/presence", { mode: "away" })).status, 401);
+});
+
+test("the state carries the mode from its file, an end time in the past reads as Available, and Away shows the cap", async () => {
+  rmSync(clockFile(), { force: true }); // no Declines left by earlier tests: c7 is a Land card
+  writeFileSync(presFile(), JSON.stringify({ mode: "away", until: "2020-01-01T18:00:00Z", at: "2020-01-01T10:00:00Z" }));
+  const s1 = await quiet();
+  try {
+    const api = await signedIn(s1);
+    assert.equal((await api.get("/api/state")).owner.mode, "available");
+    const u = ahead(); writeFileSync(presFile(), JSON.stringify({ mode: "away", until: u, at: new Date().toISOString() }));
+    const st = await api.get("/api/state"), t = st.tasks[0];
+    assert.deepEqual([st.owner.mode, st.owner.until], ["away", u]);
+    assert.equal(t.capLine, "Waiting on you: 5 of 3", "the lead's goal, c2, c4, c7's Land and the landing ask a-9");
+  } finally { s1.close(); rmSync(presFile(), { force: true }); }
+});
+
+test("a mode change tells each open task's lead one line, once, and later wakes start with the mode", async () => {
+  rmSync(clockFile(), { force: true }); rmSync(presFile(), { force: true }); writeFileSync(log, "");
+  const s1 = await quiet();
+  try {
+    await s1.watch();
+    const told = () => readFileSync(log, "utf8").split("\n").filter((l) => / lead Owner: Away until \d\d:\d\d\. Keep working\./.test(l));
+    assert.deepEqual(told(), [], "the first look tells nobody");
+    writeFileSync(presFile(), JSON.stringify({ mode: "away", until: ahead(), at: new Date().toISOString() }));
+    await s1.watch(); await s1.watch();
+    assert.deepEqual(told().map((l) => l.split(" ")[3]), ["device-apps", "rollout"]);
+    const f = readClock(); delete f.clock["device-apps/c8"]; writeFileSync(clockFile(), JSON.stringify(f));
+  } finally { s1.close(); }
+  writeFileSync(log, "");
+  const s2 = await quiet();
+  try {
+    await s2.watch();
+    assert.ok(readFileSync(log, "utf8").split("\n").some((l) => /^work task send device-apps lead Owner: Away until \d\d:\d\d\. Board: c8 /.test(l)), "a wake starts with the mode");
+  } finally { s2.close(); rmSync(presFile(), { force: true }); }
+});
+
+test("a stored guess shows as a chip, and the return summary lists it with what waits, landed and was parked", async () => {
+  const from = new Date(Date.now() - 3600_000).toISOString(), to = new Date().toISOString();
+  const ts = JSON.parse(readFileSync(join(dir, "tasks.json"), "utf8"));
+  ts[0].cards.find((c) => c.id === "c8").guesses = [{ text: "the window stays 14 days", at: new Date(Date.now() - 1800_000).toISOString() }];
+  writeFileSync(join(dir, "tasks.json"), JSON.stringify(ts));
+  writeFileSync(presFile(), JSON.stringify({ mode: "available", until: null, at: to, last_away: { from, to } }));
+  rmSync(clockFile(), { force: true });
+  const s1 = await quiet();
+  try {
+    const st = await (await signedIn(s1)).get("/api/state"), t = st.tasks[0], c8 = [...t.needs, ...t.working, ...t.rest].find((c) => c.id === "c8");
+    assert.equal(c8.guess, "guess: the window stays 14 days");
+    assert.deepEqual(t.summary.decided.map((x) => [x.card, x.text]), [["c8", "the window stays 14 days"]]);
+    assert.equal(t.summary.waits.length, 5);
+    assert.deepEqual([t.summary.from, t.summary.to], [from, to]);
+    assert.equal(t.capLine, null, "no cap while Available");
+  } finally { s1.close(); writeFileSync(join(dir, "tasks.json"), JSON.stringify(TASKS)); rmSync(presFile(), { force: true }); }
 });

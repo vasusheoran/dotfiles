@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { stuckStatus, column, taskBadge, lastAssistantText, whyText, logPath, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, wakeLine, COLUMNS, checksState, landWho, waitLine, boardClock, landCard, prRef, taskEpic, STUCK_MS, declineArgs, CI_MS, clockStale, wakeBackoff, deskPrs, takeTold, fileAddArgs, runRef, runDue, runRecord, recordRefusal, recordClock } from "./lib.js";
+import { stuckStatus, column, taskBadge, lastAssistantText, whyText, logPath, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, wakeLine, COLUMNS, checksState, landWho, waitLine, boardClock, landCard, prRef, taskEpic, STUCK_MS, declineArgs, CI_MS, clockStale, wakeBackoff, deskPrs, takeTold, fileAddArgs, runRef, runDue, runRecord, recordRefusal, recordClock, presenceOf, ownerLine, withOwner, presenceTells, ownerItems, capLine, awayLog, awaySummary, untilOptions, guessChip } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -1338,4 +1338,94 @@ test("Status on a ⚠ Stuck card asks its lead about that card, in 3 short lines
   assert.match(s, /^Status on c7 \(Classify shared hosts\)\?/);
   assert.match(s, /The board shows it ⚠ Stuck: The lead was told 40 min ago and hasn't closed it\./);
   assert.match(s, /at most 3 short lines/);
+});
+
+// owner presence (kuchbhi#1518): Available or Away, with an optional end time read on every read; leads keep working while Away
+const iso = (d) => d.toISOString().replace(/\.\d{3}Z$/, "Z");
+const six = iso(new Date(2099, 0, 1, 18, 0)); // 18:00 local on a far day
+
+test("the mode is read from its file on every read: Away lapses at its end time with no timer", () => {
+  const now = Date.parse("2026-12-05T12:00:00Z");
+  assert.deepEqual(presenceOf(null, now), { mode: "available", until: null, at: null, last_away: null });
+  assert.equal(presenceOf({ mode: "away", until: null, at: "2026-12-05T10:00:00Z" }, now).mode, "away");
+  assert.deepEqual(presenceOf({ mode: "away", until: "2026-12-05T18:00:00Z", at: "2026-12-05T10:00:00Z" }, now).until, "2026-12-05T18:00:00Z");
+  assert.deepEqual(presenceOf({ mode: "away", until: "2026-12-05T11:00:00Z", at: "2026-12-05T10:00:00Z" }, now),
+    { mode: "available", until: null, at: "2026-12-05T11:00:00Z", last_away: { from: "2026-12-05T10:00:00Z", to: "2026-12-05T11:00:00Z" } });
+  assert.deepEqual(presenceOf({ mode: "available", at: "x", last_away: { from: "a", to: "b" } }, now).last_away, { from: "a", to: "b" });
+});
+
+test("every board message to a lead starts with the owner's mode", () => {
+  assert.equal(ownerLine({ mode: "available" }), "Owner: Available");
+  assert.equal(ownerLine({ mode: "away", until: null }), "Owner: Away");
+  assert.equal(ownerLine({ mode: "away", until: six }), "Owner: Away until 18:00");
+  assert.equal(withOwner("Board: c1 (Fuzz) is done.", { mode: "away", until: six }), "Owner: Away until 18:00. Board: c1 (Fuzz) is done.");
+});
+
+test("a mode change tells every open task's lead one line, once; the first look and a busy lead tell nobody", () => {
+  const tasks = [{ id: "a", lead: { terminal: "L1" } }, { id: "b", lead: { terminal: "L2" } }], away = { mode: "away", until: six };
+  const terms = { L1: live("idle"), L2: live("working") };
+  const first = presenceTells({ tasks, terms, said: null, p: { mode: "available" } });
+  assert.deepEqual([first.tell, first.said], [[], { a: "available@", b: "available@" }]);
+  const r = presenceTells({ tasks, terms, said: first.said, p: away });
+  assert.deepEqual(r.tell.map((x) => x.task), ["a"], "b's lead is busy: told on a later pass");
+  assert.match(r.tell[0].text, /^Owner: Away until 18:00\. Keep working\. Take owner-gated work up to the owner's one step/);
+  assert.match(r.tell[0].text, /task card guess/); assert.match(r.tell[0].text, /At most 3 items per task wait on the owner/);
+  assert.match(r.tell[0].text, /Prod, money and anything customers see wait for the owner\.$/);
+  assert.deepEqual(r.said, { a: `away@${six}`, b: "available@" }, "only a told lead is marked");
+  assert.deepEqual(presenceTells({ tasks, terms, said: { a: `away@${six}`, b: `away@${six}` }, p: away }).tell, [], "told once");
+  const back = presenceTells({ tasks, terms: { L1: live("idle"), L2: live("idle") }, said: { a: `away@${six}`, b: `away@${six}` }, p: { mode: "available" } });
+  assert.deepEqual(back.tell.map((x) => x.text), ["Owner: Available. Ask as usual; what waits on you is on the board.", "Owner: Available. Ask as usual; what waits on you is on the board."]);
+  assert.deepEqual(presenceTells({ tasks: [...tasks, { id: "c", lead: {} }], terms, said: first.said, p: { mode: "available" } }).said.c, "available@", "a new task's lead reads the mode itself");
+  assert.deepEqual(presenceTells({ tasks: [{ id: "q", kind: "ask", lead: {} }], terms, said: { q: "available@" }, p: away }).tell, [], "an ask's session is not a lead");
+});
+
+test("owner items: open gates and landing asks; one ask counts once however many cards it unblocks", () => {
+  const u = (n) => `https://github.com/o/r/pull/${n}`;
+  const task = { id: "t", line: "Epic 11 (o/r#11)", lead: { gate: { kind: "approval", text: "Roll prod now?", at: "g" } }, cards: [
+    card({ id: "c1", gate: { kind: "question", text: "?", at: "q" } }), card({ id: "c2", pr: u(1) }), card({ id: "c3", pr: u(2) }), card({ id: "c4", pr: u(3) }), card({ id: "c5" })] };
+  const prs = { [u(1)]: OPEN({ who: "owner" }), [u(2)]: OPEN({ who: "owner" }), [u(3)]: OPEN({ who: "owner" }) };
+  const asks = [{ id: "a-1", epic: "o/r#11", state: "waiting", prs: [{ repo: "o/r", pr: 1, head: H }, { repo: "o/r", pr: 2, head: H }] }];
+  const g = columns(task, { terms: { "t-9": live("idle") }, prs });
+  const items = ownerItems(task, g, asks);
+  assert.deepEqual(items.map((x) => [x.kind, x.id, x.cards ?? []]), [["gate", "lead", []], ["gate", "c1", []], ["ask", "a-1", ["c2", "c3"]], ["land", "c4", []]]);
+  assert.equal(capLine(items, { mode: "away" }), "Waiting on you: 4 of 3");
+  assert.equal(capLine(items.slice(0, 3), { mode: "away" }), "Waiting on you: 3 of 3");
+  assert.equal(capLine(items, { mode: "available" }), null, "no cap while Available");
+});
+
+test("while Away the board keeps a log of cards that landed or were parked, from board facts", () => {
+  const p = { mode: "away", at: "2026-12-05T10:00:00Z" };
+  const a = awayLog(null, { "t/c1": "lead", "t/c2": "working" }, null, p, "2026-12-05T10:05:00Z");
+  assert.deepEqual(a, { from: "2026-12-05T10:00:00Z", done: {}, parked: {} });
+  const b = awayLog(a, { "t/c1": "done", "t/c2": "parked" }, { "t/c1": "lead", "t/c2": "working" }, p, "2026-12-05T11:00:00Z");
+  assert.deepEqual(b, { from: "2026-12-05T10:00:00Z", done: { "t/c1": "2026-12-05T11:00:00Z" }, parked: { "t/c2": "2026-12-05T11:00:00Z" } });
+  assert.deepEqual(awayLog(b, { "t/c1": "done" }, { "t/c1": "done" }, { mode: "available" }, "2026-12-05T12:00:00Z"), b, "back to Available: the log stays for the summary");
+  assert.deepEqual(awayLog(b, {}, {}, { mode: "away", at: "2026-12-06T09:00:00Z" }, "2026-12-06T09:00:00Z").done, {}, "a new away period starts a new log");
+});
+
+test("the summary on the switch to Available is built from board facts: waits, the lead's stored guesses, what landed and what was parked", () => {
+  const task = { id: "t", line: "Epic 11 (o/r#11)", lead: {}, cards: [
+    card({ id: "c1", title: "Parent update", gate: { kind: "question", text: "2 questions", at: "q" } }),
+    card({ id: "c2", title: "New-sites test", guesses: [{ text: "old guess", at: "2026-12-05T09:00:00Z" }, { text: "the window stays 14 days", at: "2026-12-05T11:00:00Z" }] }),
+    card({ id: "c3", title: "Log cleanup", state: "done", pr: "https://github.com/o/r/pull/1502" }), card({ id: "c4", title: "Brand copy", state: "parked", note: "waits for your wording" })] };
+  const g = columns(task, { terms: { "t-9": live("idle") } });
+  const log = { from: "2026-12-05T10:00:00Z", done: { "t/c3": "2026-12-05T12:00:00Z" }, parked: { "t/c4": "2026-12-05T13:00:00Z" } };
+  const s = awaySummary(task, g, [], log, { from: "2026-12-05T10:00:00Z", to: "2026-12-05T17:40:00Z" });
+  assert.deepEqual(s.waits.map((x) => [x.kind, x.id]), [["gate", "c1"]]);
+  assert.deepEqual(s.decided, [{ card: "c2", title: "New-sites test", text: "the window stays 14 days", at: "2026-12-05T11:00:00Z" }], "only guesses from the away time");
+  assert.deepEqual(s.landed.map((x) => [x.card, x.title, x.pr]), [["c3", "Log cleanup", "#1502"]]);
+  assert.deepEqual(s.parked.map((x) => [x.card, x.title, x.note]), [["c4", "Brand copy", "waits for your wording"]]);
+  assert.deepEqual([s.from, s.to], ["2026-12-05T10:00:00Z", "2026-12-05T17:40:00Z"]);
+});
+
+test("the Until menu: no end time, in 2 hours, 18:00 today while it is ahead, tomorrow 09:00", () => {
+  const morning = new Date(2026, 11, 5, 10, 0).getTime(), evening = new Date(2026, 11, 5, 19, 0).getTime();
+  assert.deepEqual(untilOptions(morning).map((o) => [o.label, o.until]), [["No end time", null], ["In 2 hours", iso(new Date(2026, 11, 5, 12, 0))],
+    ["Until 18:00", iso(new Date(2026, 11, 5, 18, 0))], ["Tomorrow 09:00", iso(new Date(2026, 11, 6, 9, 0))]]);
+  assert.deepEqual(untilOptions(evening).map((o) => o.label), ["No end time", "In 2 hours", "Tomorrow 09:00"]);
+});
+
+test("a card's last stored guess is its chip", () => {
+  assert.equal(guessChip(card({ guesses: [{ text: "a", at: "1" }, { text: "b", at: "2" }] })), "guess: b");
+  assert.equal(guessChip(card()), null);
 });

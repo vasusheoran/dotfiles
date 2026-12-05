@@ -23,7 +23,13 @@ main{padding:10px 12px 20px;display:flex;flex-direction:column;gap:10px}
 .sec{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);margin:8px 4px 0}
 .card{display:block;background:var(--pane);border:1px solid var(--line);border-radius:14px;padding:12px 14px;width:100%;text-align:left;color:var(--fg);font:inherit}
 .card.need{border-color:var(--accent)}.kind{display:inline-block;font-size:11px;font-weight:600;padding:1px 6px;border:1px solid;border-radius:5px;margin-bottom:6px}
-.kind.answer{color:#b58cf0}.kind.land{color:var(--ok)}.rec{color:var(--accent)}.kind.command{color:var(--bad)}.kind.question{color:var(--accent)}.kind.approve{color:var(--dim)}.kind.stuck{color:var(--bad)}
+.kind.answer{color:#b58cf0}.kind.land{color:var(--ok)}.rec{color:var(--accent)}.kind.command{color:var(--bad)}.kind.question{color:var(--accent)}.kind.approve{color:var(--dim)}
+/* owner presence: a dot (green Available, amber Away) and the end time when one is set */
+.pill{flex:none;display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:14px;border:1px solid var(--line);background:none;color:var(--fg);font:13px var(--mono)}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--ok)}.dot.away{background:var(--accent)}
+.gchip{display:inline-block;margin-top:6px;font:12px var(--mono);color:var(--accent);border:1px solid var(--accent);border-radius:5px;padding:1px 6px}
+.cap{font:13px var(--mono);color:var(--accent);border:1px dashed var(--accent);border-radius:8px;padding:8px 10px}
+.sum h4{margin:10px 0 4px;font-size:14px}.sum .row{display:flex;gap:8px;align-items:center;margin:4px 0}.sum .row div{flex:1;min-width:0;color:var(--mute);font-size:14px}.sum .row .btn{flex:none;padding:0 16px}.kind.stuck{color:var(--bad)}
 /* a waiting card's line: the machine runs (green), the lead has it (amber), past its deadline (red) */
 .ln{font-size:13px;margin-top:6px;overflow-wrap:anywhere;color:var(--warn)}.ln.ci,.ln.run{color:var(--ok)}.ln.stuck{color:var(--bad)}.ln.land{color:var(--fg)}.card.land{border-color:var(--ok)}.sec.land{color:var(--ok)}
 .prs{margin-top:10px;display:flex;flex-direction:column;gap:8px}.pr{display:flex;flex-direction:column;align-items:flex-start;gap:4px}.pr .meta{margin:0 2px}
@@ -110,13 +116,18 @@ function copy(text) {
   (navigator.clipboard?.writeText(text) ?? Promise.reject()).then(() => toast("Copied " + text), () => toast("Copy failed: select " + text, true));
 }
 
+const hm = (iso) => new Date(iso).toTimeString().slice(0, 5);
+function pill() {
+  const o = S.data?.owner ?? { mode: "available" };
+  return `<button class="pill" data-nav="presence" aria-label="${o.mode === "away" ? "Away" : "Available"}"><span class="dot ${o.mode === "away" ? "away" : ""}"></span>${o.until ? esc(hm(o.until)) : ""} ▾</button>`;
+}
 function header(t) {
   const age = S.at ? Math.round((Date.now() - S.at) / 1000) : null;
   const goal = !t ? "" : t.finish ? "Goal agreed · " + t.finish : t.proposed ? "Goal proposed, needs your OK" : "The lead is writing a goal";
   const chips = (S.data?.tasks ?? []).map((x) => `<button class="chip${x.id === S.task ? " on" : ""}" data-task="${esc(x.id)}">${esc(x.line.length > 28 ? x.line.slice(0, 27) + "…" : x.line)}${x.needs.length + (x.lands?.length ?? 0) ? `<span class="n">${x.needs.length + (x.lands?.length ?? 0)}</span>` : ""}</button>`).join("");
   return `<header><div class="hrow"><div class="htitle">${esc(t?.line ?? "Tasks")}</div>
       <span class="stamp${age != null && age > 30 ? " stale" : ""}">${age == null ? "" : age < 5 ? "now" : age < 120 ? age + "s ago" : Math.round(age / 60) + "m ago"}</span>
-      <button class="lk" data-refresh>Refresh</button></div>
+      ${pill()}<button class="lk" data-refresh>Refresh</button></div>
     ${t && t.kind !== "ask" ? `<div class="goal">${esc(goal)}</div>` : ""}<div class="chips">${chips}<button class="chip${S.view === "new" ? " on" : ""}" data-nav="new">+ New</button></div></header>`;
 }
 
@@ -132,7 +143,33 @@ function cardRow(c, need) {
     ${meta ? `<div class="meta">${esc(meta)}</div>` : ""}
     ${c.gate?.parts ? `<div class="q">${esc(c.gate.parts.answer)}</div>${c.gate.parts.recommend ? `<div class="q rec">Recommend: ${esc(c.gate.parts.recommend)}</div>` : ""}`
       : c.gate?.questions ? `<div class="q">${esc(c.gate.headline)} · ${c.gate.questions.filter((x) => x.pick != null).length} of ${c.gate.questions.length} answered</div>`
-      : c.gate ? `<div class="q">${esc(c.gate.kind)}: ${esc(c.gate.headline)}</div>` : c.kind === "command" ? `<div class="q">${COMMAND}</div>` : c.line ? `<div class="ln ${esc(c.col)}">${esc(c.line)}</div>` : c.now ? `<div class="now">Now · ${esc(c.now)}</div>` : ""}</button>`;
+      : c.gate ? `<div class="q">${esc(c.gate.kind)}: ${esc(c.gate.headline)}</div>` : c.kind === "command" ? `<div class="q">${COMMAND}</div>` : c.line ? `<div class="ln ${esc(c.col)}">${esc(c.line)}</div>` : c.now ? `<div class="now">Now · ${esc(c.now)}</div>` : ""}
+    ${c.guess ? `<div><span class="gchip">${esc(c.guess)}</span></div>` : ""}</button>`;
+}
+
+// the pill's menu: Available, or Away with an optional end time (kuchbhi#1518)
+function presence() {
+  const o = S.data?.owner ?? { mode: "available", options: [] };
+  return `<main><button class="back" data-back>‹ Board</button><div class="card">
+    <div class="acts"><button class="btn${o.mode === "available" ? " pri" : ""}" data-pres="available">Available</button><button class="btn${o.mode === "away" ? " pri" : ""}" data-pres="away">Away</button></div>
+    <div class="meta" style="margin-top:12px">Until (optional)</div>
+    <div class="acts">${(o.options ?? []).map((x) => `<button class="btn" data-pres="away" data-until="${esc(x.until ?? "")}">${esc(x.label)}</button>`).join("")}</div></div></main>`;
+}
+
+// back to Available: what happened in the task while the owner was away, built by the server from board facts
+const sumKey = (t) => `tb.summary.${t.id}.${t.summary?.to}`;
+function summary(t) {
+  const s = t.summary; let seen = false; try { seen = !!localStorage.getItem(sumKey(t)); } catch {}
+  if (!s || seen || !(s.waits.length || s.decided.length || s.landed.length || s.parked.length)) return "";
+  const row = (text, btn = "") => `<div class="row"><div>${esc(text)}</div>${btn}</div>`;
+  return `<div class="card need sum"><div class="ttl">While you were away (${esc(hm(s.from))} to ${esc(hm(s.to))})</div>
+    ${s.waits.length ? `<h4>Waits on you (${s.waits.length})</h4>${s.waits.map((x) => row(`${x.id === "lead" ? "Lead" : x.id} · ${x.title}${x.cards?.length ? ` · ${x.cards.length} cards wait on it` : ""}`,
+      x.kind === "ask" ? `<button class="btn go" data-land="${esc(x.id)}">Land</button>` : x.id === "lead" ? `<button class="btn" data-nav="lead">Open</button>` : `<button class="btn" data-card="${esc(x.id)}">${x.kind === "land" ? "Land" : "Open"}</button>`)).join("")}` : ""}
+    ${s.decided.length ? `<h4>Decided by the lead (check these)</h4>${s.decided.map((x, i) => row(`${x.card} · ${x.title}: built on the guess that ${x.text}`,
+      `<button class="btn" data-confirm="${i}">Confirm</button><button class="btn" data-card="${esc(x.card)}">Change</button>`)).join("")}` : ""}
+    ${s.landed.length ? `<h4>Landed</h4>${row(s.landed.map((x) => `${x.pr ?? x.card} ${x.title}`).join(" · "))}` : ""}
+    ${s.parked.length ? `<h4>Parked</h4>${s.parked.map((x) => row(`${x.card} · ${x.title}${x.note ? ": " + x.note : ""}`)).join("")}` : ""}
+    <div class="acts"><button class="btn" data-sumdone>Done</button></div></div>`;
 }
 
 // a card only the owner may land (Land, Decline) or one the lead left for 30 minutes (Tell lead, the lead's view), kuchbhi#1474
@@ -176,6 +213,14 @@ function landDetail(a) {
     ${a.landable ? "" : `<div class="meta">Land shows once every PR is ready.</div>`}</main>`;
 }
 
+async function presPost(body) {
+  try {
+    const r = await fetch("/api/presence", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    if (r.ok) { toast(body.mode === "away" ? "You are away" : "You are available"); S.view = "board"; } else toast((await r.json().catch(() => ({}))).error || "Not set", true);
+  } catch { toast("No connection to the Mac", true); }
+  await load();
+}
+
 async function landPost(body) {
   if (S.busy) return; S.busy = true; S.landArm = null; render();
   if (body.action === "land") toast("Landing…");
@@ -194,7 +239,7 @@ function board(t) {
   const lands = (S.data?.land?.asks ?? []).filter((a) => (t.lands ?? []).includes(a.id)), n = lands.length + t.needs.length;
   // an ask waiting on the lead's review record sits in Working until its 30 minutes are up
   const lw = (S.data?.land?.asks ?? []).filter((a) => (t.landsWorking ?? []).includes(a.id)), w = lw.length + t.working.length;
-  return `<main>${landRows()}${n ? `<div class="sec">Needs you · ${n}</div>${lands.map((a) => landRow(a, true)).join("")}${t.needs.map((c) => cardRow(c, true)).join("")}` : `<div class="sec">Nothing else needs you</div>`}
+  return `<main>${landRows()}${summary(t)}${t.capLine ? `<div class="cap">${esc(t.capLine)} · new work starts only if it finishes without you</div>` : ""}${n ? `<div class="sec">Needs you · ${n}</div>${lands.map((a) => landRow(a, true)).join("")}${t.needs.map((c) => cardRow(c, true)).join("")}` : `<div class="sec">Nothing else needs you</div>`}
     ${w ? `<div class="sec">Working · ${w}</div>${lw.map((a) => landRow(a)).join("")}${t.working.map((c) => cardRow(c)).join("")}` : ""}${sec("The rest", t.rest)}</main>`;
 }
 
@@ -320,7 +365,7 @@ function render() {
   if ((S.view === "card" || S.view === "screen") && !c) { S.view = "board"; S.card = null; }
   if (S.view === "land" && !landAsk()) { S.view = "board"; S.land = null; }
   if (S.view === "ov" && !S.ov) S.view = "next";
-  const body = { card: () => (c.kind === "land" || c.kind === "stuck" ? ownerDetail(t, c) : detail(t, c)), screen: () => screen(c), lead: () => lead(t), next, new: () => newTask(t), land: () => landDetail(landAsk()), ov: () => overview(t) }[S.view]?.() ?? board(t);
+  const body = { card: () => (c.kind === "land" || c.kind === "stuck" ? ownerDetail(t, c) : detail(t, c)), screen: () => screen(c), lead: () => lead(t), next, new: () => newTask(t), land: () => landDetail(landAsk()), ov: () => overview(t), presence }[S.view]?.() ?? board(t);
   const tab = S.view === "ov" ? "next" : ["lead", "next"].includes(S.view) ? S.view : "board";
   app.innerHTML = header(t) + body + `<nav>${[["board", "▤", "Board"], ["lead", "◎", "Lead"], ["next", "⌕", "Next"]]
     .map(([v, i, l]) => `<button class="${tab === v ? "on" : ""}" data-nav="${v}"><b>${i}</b>${l}</button>`).join("")}</nav>`;
@@ -344,6 +389,9 @@ document.addEventListener("click", (e) => {
     S.landArm = { id: a.id, at: Date.now() }; render(); return setTimeout(render, 3100);
   }
   if ("backCard" in d) { S.view = "card"; return render(); }
+  if (d.pres) return presPost({ mode: d.pres, ...(d.until ? { until: d.until } : {}) });
+  if ("sumdone" in d) { try { localStorage.setItem(sumKey(t), "1"); } catch {} return render(); }
+  if (d.confirm) { const x = t.summary.decided[Number(d.confirm)]; return act({ action: "send", task: t.id, card: x.card, text: `The owner confirms your guess: ${x.text}` }, "Confirmed", "stay"); }
   if (d.nav) { S.view = d.nav; S.card = null; S.groom = false; if (d.nav === "next" && S.next?.state !== "ready") loadNext(); return render(); }
   if ("nextReload" in d) return loadNext();
   if ("stuck" in d) { S.nextOpen = !S.nextOpen; return render(); }

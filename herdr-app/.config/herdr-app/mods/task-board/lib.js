@@ -765,3 +765,82 @@ export function answerArgs(task, card, g, text, i) {
   if (!ql) return ["answer", task, card, text];
   return ["answer", task, card, "--q", String((i ?? ql.next) + 1), "--at", g.at, text];
 }
+
+// Owner presence (kuchbhi#1518): the owner sets Available or Away, with an optional end time, in one file next to the task files
+// (task presence). Away holds only while its end time is ahead, worked out on every read, so it lapses with no timer and with no
+// server; an Away that lapsed is the last away period, which the summary on the return covers.
+export function presenceOf(f, now = Date.now()) {
+  if (!f?.mode) return { mode: "available", until: null, at: null, last_away: null };
+  const u = f.until ?? null;
+  if (f.mode === "away" && (!u || Date.parse(u) > now)) return { mode: "away", until: u, at: f.at ?? null, last_away: f.last_away ?? null };
+  if (f.mode === "away") return { mode: "available", until: null, at: u, last_away: { from: f.at, to: u } };
+  return { mode: "available", until: null, at: f.at ?? null, last_away: f.last_away ?? null };
+}
+const hhmm = (s) => { const d = new Date(s); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
+export const ownerLine = (p) => (p?.mode === "away" ? `Owner: Away${p.until ? ` until ${hhmm(p.until)}` : ""}` : "Owner: Available");
+// every board message to a lead starts with the mode, so a lead never relies on the one line that told it of a change
+export const withOwner = (text, p) => `${ownerLine(p)}. ${text}`;
+
+const AWAY_RULES = "Keep working. Take owner-gated work up to the owner's one step, then do work that finishes without them. Guess only where it is cheap to undo, and store the guess with task card guess. At most 3 items per task wait on the owner; past that, start only work that finishes without them. Prod, money and anything customers see wait for the owner.";
+const presenceKey = (p) => `${p.mode}@${p.until ?? ""}`;
+// one line to each open task's lead when the mode changes (said: what each task's lead was last told). The first look, and a task
+// first seen later, tell nobody: a lead reads the mode with task mine when it starts. A busy lead is told on a later pass.
+export function presenceTells({ tasks, terms = {}, said, p }) {
+  const key = presenceKey(p), out = { ...said }, tell = [];
+  // an ask's session answers one question; it leads nothing, so it is not told
+  for (const t of tasks.filter((x) => x.kind !== "ask")) {
+    if (!said || !(t.id in said)) { out[t.id] = key; continue; }
+    if (said[t.id] === key || !leadCanTake(terms[t.lead?.terminal])) continue;
+    tell.push({ task: t.id, text: p.mode === "away" ? `${ownerLine(p)}. ${AWAY_RULES}` : `${ownerLine(p)}. Ask as usual; what waits on you is on the board.` });
+    out[t.id] = key;
+  }
+  return { tell, said: out };
+}
+
+// what waits on the owner in a task: open gates (a card's or the lead's) and landing asks; an ask counts once, with the cards it
+// unblocks under it, and a Land card counts on its own only when no ask names its PR
+export function ownerItems(task, g, asks = []) {
+  const all = Object.values(g).flat(), items = [];
+  if (task.lead?.gate) items.push({ kind: "gate", id: "lead", title: task.kind === "ask" ? task.line : "Lead", gate: task.lead.gate });
+  for (const c of all) if (c.id !== "lead" && c.gate) items.push({ kind: "gate", id: c.id, title: c.title, gate: c.gate });
+  const mine = asks.filter((a) => askOf(task.line, task.cards, a)), named = new Set(mine.flatMap((a) => (a.prs ?? []).map((p) => `${p.repo}#${p.pr}`)));
+  for (const a of mine) items.push({ kind: "ask", id: a.id, title: a.title, cards: all.filter((c) => c.pr && (a.prs ?? []).some((p) => `${p.repo}#${p.pr}` === prRef(c.pr))).map((c) => c.id) });
+  for (const c of all) if (c.col === "land" && !named.has(prRef(c.pr))) items.push({ kind: "land", id: c.id, title: c.title });
+  return items;
+}
+export const OWNER_CAP = 3;
+export const capLine = (items, p) => (p?.mode === "away" ? `Waiting on you: ${items.length} of ${OWNER_CAP}` : null);
+
+// while Away, the cards the board saw land (turn done) or parked, by their column change; a new away period starts a new log
+export function awayLog(prev, cols, prevCols, p, at) {
+  if (p?.mode !== "away") return prev ?? null;
+  const log = prev?.from === p.at ? { from: prev.from, done: { ...prev.done }, parked: { ...prev.parked } } : { from: p.at, done: {}, parked: {} };
+  for (const [k, col] of Object.entries(cols)) {
+    if (!prevCols || prevCols[k] === col) continue;
+    if (col === "done" && !log.done[k]) log.done[k] = at;
+    if (col === "parked" && !log.parked[k]) log.parked[k] = at;
+  }
+  return log;
+}
+
+// the summary on the return, per task, from board facts only: what waits on the owner, the lead's stored guesses from the away
+// time, what landed and what was parked (the away log)
+export function awaySummary(task, g, asks, log, period) {
+  const from = period?.from ?? "", to = period?.to ?? "￿", by = (k) => task.cards.find((c) => `${task.id}/${c.id}` === k);
+  const mineOf = (m) => Object.keys(m ?? {}).filter((k) => k.startsWith(`${task.id}/`)).map(by).filter(Boolean);
+  return { from: period?.from ?? null, to: period?.to ?? null, waits: ownerItems(task, g, asks),
+    decided: task.cards.flatMap((c) => (c.guesses ?? []).filter((x) => x.at >= from && x.at <= to).map((x) => ({ card: c.id, title: c.title, text: x.text, at: x.at }))),
+    landed: log?.from === period?.from ? mineOf(log.done).map((c) => ({ card: c.id, title: c.title, pr: c.pr ? `#${c.pr.split("/").pop()}` : null })) : [],
+    parked: log?.from === period?.from ? mineOf(log.parked).map((c) => ({ card: c.id, title: c.title, note: c.note ?? null })) : [] };
+}
+
+// the Until menu, in local time; each until is a UTC time to the second, as task presence takes it
+const isoS = (d) => d.toISOString().replace(/\.\d{3}Z$/, "Z");
+export function untilOptions(now = Date.now()) {
+  const d = new Date(now), at = (day, h) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + day, h, 0, 0);
+  const six = at(0, 18), two = new Date(Math.floor((now + 2 * 3600_000) / 60_000) * 60_000);
+  return [{ label: "No end time", until: null }, { label: "In 2 hours", until: isoS(two) },
+    ...(six.getTime() > now ? [{ label: "Until 18:00", until: isoS(six) }] : []), { label: "Tomorrow 09:00", until: isoS(at(1, 9)) }];
+}
+
+export const guessChip = (c) => { const g = c?.guesses?.at(-1); return g ? `guess: ${g.text}` : null; };
