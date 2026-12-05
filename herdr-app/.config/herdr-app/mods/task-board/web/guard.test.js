@@ -7,6 +7,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { actArgs, safeFile, hashPass, checkPass, Sessions, originOk, peerOk, clientAddr, safeHref } from "./guard.js";
 
+test("actArgs: Confirm or Change on a card's guesses is task card check, on a card, never the lead (kuchbhi#1546)", () => {
+  const upto = "2026-12-05T07:49:15Z";
+  assert.deepEqual(actArgs({ action: "check", task: "t1", card: "c12", how: "ok", upto }), ["card", "check", "t1", "c12", "ok", "--upto", upto]);
+  assert.deepEqual(actArgs({ action: "check", task: "t1", card: "c12", how: "change", text: "2: no", upto }), ["card", "check", "t1", "c12", "change", "2: no", "--upto", upto]);
+  assert.equal(actArgs({ action: "check", task: "t1", card: "c12", how: "ok" }), null, "it names the newest guess the owner saw");
+  assert.equal(actArgs({ action: "check", task: "t1", card: "c12", how: "ok", upto: "--x" }), null);
+  assert.equal(actArgs({ action: "check", task: "t1", card: "c12", how: "change", upto }), null, "a change needs a reply");
+  assert.equal(actArgs({ action: "check", task: "t1", card: "lead", how: "ok", upto }), null);
+  assert.equal(actArgs({ action: "check", task: "t1", card: "c12", how: "maybe", upto }), null);
+});
+
 test("actArgs answers one question of a gate by its number", () => {
   assert.deepEqual(actArgs({ action: "answer", task: "t1", card: "c2", q: 2, at: "x#1", text: "SSH SELECT" }), ["answer", "t1", "c2", "--q", "2", "--at", "x#1", "SSH SELECT"]);
   assert.equal(actArgs({ action: "answer", task: "t1", card: "c2", q: 2, text: "SSH SELECT" }), null, "a question answer names the gate it was seen on");

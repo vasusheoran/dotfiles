@@ -687,7 +687,8 @@ test("a stored guess shows as a chip, and the return summary lists it with what 
   try {
     const st = await (await signedIn(s1)).get("/api/state"), t = st.tasks[0], c8 = [...t.needs, ...t.working, ...t.rest].find((c) => c.id === "c8");
     assert.equal(c8.guess, "guess: the window stays 14 days");
-    assert.deepEqual(t.summary.decided.map((x) => [x.card, x.text]), [["c8", "the window stays 14 days"]]);
+    assert.equal(t.summary.checks, 1);
+    assert.deepEqual(t.checks.map((x) => [x.id, x.guesses.map((y) => y.text)]), [["c8", ["the window stays 14 days"]]], "the check is in the state for Needs you");
     assert.equal(t.summary.waits.length, 5);
     assert.deepEqual([t.summary.from, t.summary.to], [from, to]);
     assert.equal(t.capLine, null, "no cap while Available");

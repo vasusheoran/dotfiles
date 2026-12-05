@@ -2,7 +2,7 @@
 // All data here is synthetic.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { stuckStatus, column, taskBadge, lastAssistantText, whyText, logPath, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, wakeLine, COLUMNS, checksState, landWho, waitLine, boardClock, landCard, prRef, taskEpic, STUCK_MS, declineArgs, CI_MS, clockStale, wakeBackoff, deskPrs, takeTold, fileAddArgs, runRef, runDue, runRecord, recordRefusal, recordClock, presenceOf, ownerLine, withOwner, presenceTells, ownerItems, capLine, awayLog, awaySummary, untilOptions, guessChip, leadArgs } from "./lib.js";
+import { checkItems, stuckStatus, column, taskBadge, lastAssistantText, whyText, logPath, columns, cliArgv, toggleTab, lastActivity, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, checksPass, landView, landSteps, hookInput, hookVerdict, land, leadOverview, bodyParts, parkedLive, askKind, landFor, KIND_LABEL, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, wakeLine, COLUMNS, checksState, landWho, waitLine, boardClock, landCard, prRef, taskEpic, STUCK_MS, declineArgs, CI_MS, clockStale, wakeBackoff, deskPrs, takeTold, fileAddArgs, runRef, runDue, runRecord, recordRefusal, recordClock, presenceOf, ownerLine, withOwner, presenceTells, ownerItems, capLine, awayLog, awaySummary, untilOptions, guessChip, leadArgs } from "./lib.js";
 
 const live = (status) => ({ address: "t-9", state: "live", status });
 const card = (o = {}) => ({ id: "c1", title: "Card", state: "started", terminal: "t-9", session: "s-1", gate: null, pr: null, ...o });
@@ -1436,7 +1436,8 @@ test("the summary on the switch to Available is built from board facts: waits, t
   const log = { from: "2026-12-05T10:00:00Z", done: { "t/c3": "2026-12-05T12:00:00Z" }, parked: { "t/c4": "2026-12-05T13:00:00Z" } };
   const s = awaySummary(task, g, [], log, { from: "2026-12-05T10:00:00Z", to: "2026-12-05T17:40:00Z" });
   assert.deepEqual(s.waits.map((x) => [x.kind, x.id]), [["gate", "c1"]]);
-  assert.deepEqual(s.decided, [{ card: "c2", title: "New-sites test", text: "the window stays 14 days", at: "2026-12-05T11:00:00Z" }], "only guesses from the away time");
+  assert.equal(s.checks, 1, "the summary counts the checks in Needs you; it no longer lists guesses (kuchbhi#1546)");
+  assert.equal("decided" in s, false);
   assert.deepEqual(s.landed.map((x) => [x.card, x.title, x.pr]), [["c3", "Log cleanup", "#1502"]]);
   assert.deepEqual(s.parked.map((x) => [x.card, x.title, x.note]), [["c4", "Brand copy", "waits for your wording"]]);
   assert.deepEqual([s.from, s.to], ["2026-12-05T10:00:00Z", "2026-12-05T17:40:00Z"]);
@@ -1449,7 +1450,24 @@ test("the Until menu: no end time, in 2 hours, 18:00 today while it is ahead, to
   assert.deepEqual(untilOptions(evening).map((o) => o.label), ["No end time", "In 2 hours", "Tomorrow 09:00"]);
 });
 
-test("a card's last stored guess is its chip", () => {
+test("a card's last open guess is its chip; an answered guess has none", () => {
   assert.equal(guessChip(card({ guesses: [{ text: "a", at: "1" }, { text: "b", at: "2" }] })), "guess: b");
+  assert.equal(guessChip(card({ guesses: [{ text: "a", at: "1" }, { text: "b", at: "2", check: { by: "owner", ok: true } }] })), "guess: a");
+  assert.equal(guessChip(card({ guesses: [{ text: "b", at: "2", check: { by: "owner", ok: false, reply: "no" } }] })), null);
   assert.equal(guessChip(card()), null);
+});
+
+test("a card with open guesses is one check for the owner, done or parked too, with its context (kuchbhi#1546)", () => {
+  const task = { id: "t", line: "Epic 11", lead: {}, cards: [
+    card({ id: "c4", title: "Character.AI", state: "parked", issue: "o/r#1260", note: "resume 15 Dec", guesses: [{ text: "not wound down", at: "2026-12-05T07:45:58Z" }] }),
+    card({ id: "c12", title: "FB and IG", state: "done", pr: "https://github.com/o/r/pull/1530", guesses: [
+      { text: "icon IF", at: "2026-12-05T07:49:14Z", check: { by: "owner", ok: true, at: "x" } }, { text: "note under the row", at: "2026-12-05T07:49:14Z" }, { text: "Business keeps two", at: "2026-12-05T07:49:15Z" }] }),
+    card({ id: "c5", title: "No guesses" }), card({ id: "c6", title: "All answered", guesses: [{ text: "a", at: "1", check: { by: "owner", ok: false, reply: "no" } }] })] };
+  assert.deepEqual(checkItems(task), [
+    { kind: "check", id: "c4", title: "Character.AI", state: "parked", issue: "o/r#1260", pr: null, note: "resume 15 Dec", guesses: [{ n: 1, text: "not wound down", at: "2026-12-05T07:45:58Z" }], upto: "2026-12-05T07:45:58Z" },
+    { kind: "check", id: "c12", title: "FB and IG", state: "done", issue: null, pr: "https://github.com/o/r/pull/1530", note: null,
+      guesses: [{ n: 1, text: "note under the row", at: "2026-12-05T07:49:14Z" }, { n: 2, text: "Business keeps two", at: "2026-12-05T07:49:15Z" }],
+      upto: "2026-12-05T07:49:15Z" }], "upto: the newest guess shown, so a guess added later is not answered unseen");
+  const g = columns(task, {});
+  assert.deepEqual(ownerItems(task, g, []), [], "checks never count toward the Away cap");
 });

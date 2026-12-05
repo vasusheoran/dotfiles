@@ -27,6 +27,7 @@ main{padding:10px 12px 20px;display:flex;flex-direction:column;gap:10px}
 /* owner presence: a dot (green Available, amber Away) and the end time when one is set */
 .pill{flex:none;display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:14px;border:1px solid var(--line);background:none;color:var(--fg);font:13px var(--mono)}
 .dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--ok)}.dot.away{background:var(--accent)}
+.card.chk{border-color:var(--q,#7aa7e8)}.kind.check{color:var(--q,#7aa7e8)}.chk .g{border-left:3px solid var(--q,#7aa7e8);padding:2px 8px;margin:6px 0;font-size:14px}.chk .acts{display:flex;gap:8px;margin-top:8px}.chk .acts .btn{flex:1}
 .gchip{display:inline-block;margin-top:6px;font:12px var(--mono);color:var(--accent);border:1px solid var(--accent);border-radius:5px;padding:1px 6px}
 .cap{font:13px var(--mono);color:var(--accent);border:1px dashed var(--accent);border-radius:8px;padding:8px 10px}
 .sum h4{margin:10px 0 4px;font-size:14px}.sum .row{display:flex;gap:8px;align-items:center;margin:4px 0}.sum .row div{flex:1;min-width:0;color:var(--mute);font-size:14px}.sum .row .btn{flex:none;padding:0 16px}.kind.stuck{color:var(--bad)}
@@ -124,7 +125,7 @@ function pill() {
 function header(t) {
   const age = S.at ? Math.round((Date.now() - S.at) / 1000) : null;
   const goal = !t ? "" : t.finish ? "Goal agreed · " + t.finish : t.proposed ? "Goal proposed, needs your OK" : "The lead is writing a goal";
-  const chips = (S.data?.tasks ?? []).map((x) => `<button class="chip${x.id === S.task ? " on" : ""}" data-task="${esc(x.id)}">${esc(x.line.length > 28 ? x.line.slice(0, 27) + "…" : x.line)}${x.needs.length + (x.lands?.length ?? 0) ? `<span class="n">${x.needs.length + (x.lands?.length ?? 0)}</span>` : ""}</button>`).join("");
+  const chips = (S.data?.tasks ?? []).map((x) => `<button class="chip${x.id === S.task ? " on" : ""}" data-task="${esc(x.id)}">${esc(x.line.length > 28 ? x.line.slice(0, 27) + "…" : x.line)}${x.needs.length + (x.lands?.length ?? 0) + (x.checks?.length ?? 0) ? `<span class="n">${x.needs.length + (x.lands?.length ?? 0) + (x.checks?.length ?? 0)}</span>` : ""}</button>`).join("");
   return `<header><div class="hrow"><div class="htitle">${esc(t?.line ?? "Tasks")}</div>
       <span class="stamp${age != null && age > 30 ? " stale" : ""}">${age == null ? "" : age < 5 ? "now" : age < 120 ? age + "s ago" : Math.round(age / 60) + "m ago"}</span>
       ${pill()}<button class="lk" data-refresh>Refresh</button></div>
@@ -132,10 +133,21 @@ function header(t) {
 }
 
 // what a Needs-you card asks of the owner (kuchbhi#1451)
-const KINDS = { answer: "💬 Answer", land: "⇡ Land", command: "⌘ Command", question: "? Question", approve: "✓ Approve", stuck: "⚠ Stuck" };
+const KINDS = { answer: "💬 Answer", land: "⇡ Land", command: "⌘ Command", question: "? Question", approve: "✓ Approve", stuck: "⚠ Stuck", check: "◇ Check" };
 const COMMAND = "Waiting at a prompt in its terminal, often a command to approve. Answer it on the Mac.";
 const prNum = (c) => (c.pr ? "#" + c.pr.split("/").pop() : null);
 const kindBadge = (kind, extra = "") => (KINDS[kind] ? `<div><span class="kind ${kind}">${KINDS[kind]}${esc(extra)}</span></div>` : "");
+
+// a card's open guesses, one check in Needs you (kuchbhi#1546): Confirm all, or Change with a reply; both go to the lead
+function checkRow(x) {
+  const meta = [x.id, x.state, x.issue, prNum(x)].filter(Boolean).join(" · "), open = S.checkOpen === x.id; // stays open until the check leaves, so a failed send keeps the text
+  return `<div class="card chk">${kindBadge("check", ` · ${x.guesses.length} guess${x.guesses.length > 1 ? "es" : ""}`)}<div class="ttl">${esc(x.title)}</div>
+    <div class="meta">${esc(meta)}</div>${x.pr ? `<div class="links"><a class="lk" href="${esc(x.pr)}" target="_blank" rel="noopener">↗ ${esc(prNum(x))}</a></div>` : ""}
+    ${x.note ? `<div class="meta">${esc(x.note)}</div>` : ""}
+    ${x.guesses.map((g) => `<div class="g">${g.n}. ${esc(g.text)} <span class="meta">· ${esc(hm(g.at))}</span></div>`).join("")}
+    ${open ? `<textarea id="box" placeholder="Your change, to the lead (name a guess by its number)"></textarea><div class="acts"><button class="btn" data-chk-cancel>Cancel</button><button class="btn go" data-chk-send="${esc(x.id)}" data-upto="${esc(x.upto)}">Send</button></div>`
+      : `<div class="acts"><button class="btn go" data-chk-ok="${esc(x.id)}" data-upto="${esc(x.upto)}">Confirm${x.guesses.length > 1 ? " all" : ""}</button><button class="btn" data-chk-change="${esc(x.id)}">Change…</button></div>`}</div>`;
+}
 
 function cardRow(c, need) {
   const meta = [c.id === "lead" ? null : c.id, c.issue, prNum(c), c.lastAnswer].filter(Boolean).join(" · ");
@@ -160,13 +172,12 @@ function presence() {
 const sumKey = (t) => `tb.summary.${t.id}.${t.summary?.to}`;
 function summary(t) {
   const s = t.summary; let seen = false; try { seen = !!localStorage.getItem(sumKey(t)); } catch {}
-  if (!s || seen || !(s.waits.length || s.decided.length || s.landed.length || s.parked.length)) return "";
+  if (!s || seen || !(s.waits.length || s.checks || s.landed.length || s.parked.length)) return "";
   const row = (text, btn = "") => `<div class="row"><div>${esc(text)}</div>${btn}</div>`;
   return `<div class="card need sum"><div class="ttl">While you were away (${esc(hm(s.from))} to ${esc(hm(s.to))})</div>
     ${s.waits.length ? `<h4>Waits on you (${s.waits.length})</h4>${s.waits.map((x) => row(`${x.id === "lead" ? "Lead" : x.id} · ${x.title}${x.cards?.length ? ` · ${x.cards.length} cards wait on it` : ""}`,
       x.kind === "ask" ? `<button class="btn go" data-land="${esc(x.id)}">Land</button>` : x.id === "lead" ? `<button class="btn" data-nav="lead">Open</button>` : `<button class="btn" data-card="${esc(x.id)}">${x.kind === "land" ? "Land" : "Open"}</button>`)).join("")}` : ""}
-    ${s.decided.length ? `<h4>Decided by the lead (check these)</h4>${s.decided.map((x, i) => row(`${x.card} · ${x.title}: built on the guess that ${x.text}`,
-      `<button class="btn" data-confirm="${i}">Confirm</button><button class="btn" data-card="${esc(x.card)}">Change</button>`)).join("")}` : ""}
+    ${s.checks ? `<h4>Decided by the lead: ${s.checks} check${s.checks > 1 ? "s" : ""} in Needs you</h4>` : ""}
     ${s.landed.length ? `<h4>Landed</h4>${row(s.landed.map((x) => `${x.pr ?? x.card} ${x.title}`).join(" · "))}` : ""}
     ${s.parked.length ? `<h4>Parked</h4>${s.parked.map((x) => row(`${x.card} · ${x.title}${x.note ? ": " + x.note : ""}`)).join("")}` : ""}
     <div class="acts"><button class="btn" data-sumdone>Done</button></div></div>`;
@@ -236,10 +247,10 @@ function board(t) {
   if (!t) return `<main>${landRows()}<div class="empty">${S.data ? "No open task. Start one with + New or from Next." : "Loading…"}</div></main>`;
   const sec = (name, list, need) => (list.length ? `<div class="sec">${name} · ${list.length}</div>${list.map((c) => cardRow(c, need)).join("")}` : "");
   // Needs you also lists the landing asks for this task's epic, and keeps cards whose gate lands a PR
-  const lands = (S.data?.land?.asks ?? []).filter((a) => (t.lands ?? []).includes(a.id)), n = lands.length + t.needs.length;
+  const lands = (S.data?.land?.asks ?? []).filter((a) => (t.lands ?? []).includes(a.id)), checks = t.checks ?? [], n = lands.length + t.needs.length + checks.length;
   // an ask waiting on the lead's review record sits in Working until its 30 minutes are up
   const lw = (S.data?.land?.asks ?? []).filter((a) => (t.landsWorking ?? []).includes(a.id)), w = lw.length + t.working.length;
-  return `<main>${landRows()}${summary(t)}${t.capLine ? `<div class="cap">${esc(t.capLine)}</div>` : ""}${n ? `<div class="sec">Needs you · ${n}</div>${lands.map((a) => landRow(a, true)).join("")}${t.needs.map((c) => cardRow(c, true)).join("")}` : `<div class="sec">Nothing else needs you</div>`}
+  return `<main>${landRows()}${summary(t)}${t.capLine ? `<div class="cap">${esc(t.capLine)}</div>` : ""}${n ? `<div class="sec">Needs you · ${n}</div>${lands.map((a) => landRow(a, true)).join("")}${t.needs.map((c) => cardRow(c, true)).join("")}${checks.map(checkRow).join("")}` : `<div class="sec">Nothing else needs you</div>`}
     ${w ? `<div class="sec">Working · ${w}</div>${lw.map((a) => landRow(a)).join("")}${t.working.map((c) => cardRow(c)).join("")}` : ""}${sec("The rest", t.rest)}</main>`;
 }
 
@@ -391,7 +402,10 @@ document.addEventListener("click", (e) => {
   if ("backCard" in d) { S.view = "card"; return render(); }
   if (d.pres) return presPost({ mode: d.pres, ...(d.until ? { until: d.until } : {}) });
   if ("sumdone" in d) { try { localStorage.setItem(sumKey(t), "1"); } catch {} return render(); }
-  if (d.confirm) { const x = t.summary.decided[Number(d.confirm)]; return act({ action: "send", task: t.id, card: x.card, text: `The owner confirms your guess: ${x.text}` }, "Confirmed", "stay"); }
+  if (d.chkOk) return act({ action: "check", task: t.id, card: d.chkOk, how: "ok", upto: d.upto }, "Confirmed; the lead is told", "stay");
+  if (d.chkChange) { S.checkOpen = d.chkChange; return render(); }
+  if ("chkCancel" in d) { S.checkOpen = null; return render(); }
+  if (d.chkSend) { if (!text) return toast("Write the change first", true); return act({ action: "check", task: t.id, card: d.chkSend, how: "change", text, upto: d.upto }, "Sent to the lead", "stay"); }
   if (d.nav) { S.view = d.nav; S.card = null; S.groom = false; if (d.nav === "next" && S.next?.state !== "ready") loadNext(); return render(); }
   if ("nextReload" in d) return loadNext();
   if ("stuck" in d) { S.nextOpen = !S.nextOpen; return render(); }

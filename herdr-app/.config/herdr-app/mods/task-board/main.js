@@ -8,7 +8,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, terminals, spaces, panes, focused, shared, setShared, props, closeOverlay, openOverlay, nextCommand, notify, theme, home } from "herdr";
-import { presenceOf, withOwner, leadArgs, ownerItems, capLine, awaySummary, untilOptions, guessChip, declineArgs, fileAddArgs, boardClock, markTold, wakeBackoff, clockStale, deskPrs, checksState, runRef, runDue, runRecord, COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, cliArgv, stuckStatus, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, waitLine, landCard } from "./lib.js";
+import { presenceOf, withOwner, leadArgs, ownerItems, capLine, awaySummary, untilOptions, guessChip, checkItems, declineArgs, fileAddArgs, boardClock, markTold, wakeBackoff, clockStale, deskPrs, checksState, runRef, runDue, runRecord, COLUMNS, COL_TEXT, columns, taskBadge, lastActivity, whyText, logPath, cliArgv, stuckStatus, toggleTab, leadsToKeep, ago, gateLinks, headline, newlyWaiting, nextLeads, leadState, lastAnswer, mcpProblems, gateCommands, stuckEpics, epicSubs, EPICS_QUERY, fullText, keyAction, moveSel, findSel, keyMark, closedTasks, decisionLines, landView, land, leadOverview, bodyParts, parkedLive, askKind, KIND_LABEL, landFor, answerParts, askExpired, clickSel, orphanLands, questionsLeft, answerArgs, waitLine, landCard } from "./lib.js";
 
 const MONO = "JetBrains Mono", SANS = "Geist";
 const POLL_MS = 4000, WHY_MS = 20_000, MCP_MS = 120_000, LAND_MS = 30_000;
@@ -331,7 +331,7 @@ export default class TaskBoard extends View {
 
   // a kind badge: what a Needs-you card asks of the owner (kuchbhi#1451)
   kindBadge(t, kind, extra = "") {
-    const ink = { land: t.working, command: t.blocked, stuck: t.blocked, question: t.accent }[kind] ?? t.muted;
+    const ink = { land: t.working, command: t.blocked, stuck: t.blocked, question: t.accent, check: t.working }[kind] ?? t.muted;
     return h_flex().flex_none().px(5).rounded(4).border_1().border_color(ink).child(mono(10, ink, `${KIND_LABEL[kind]}${extra}`).font_semibold());
   }
 
@@ -350,6 +350,23 @@ export default class TaskBoard extends View {
         .when(a.state === "waiting", (e) => e.child(this.btn(t, `${id}:no`, "Decline", () => this.declineLand(a, where))))
         .children(v.prs.filter((p) => p.status !== "landed").map((p) => this.btn(t, `${id}:pr${p.pr}`, `↗ ${p.ref}`, () => exec("open", [p.url])))))
       .when(this.reply?.land === a.id && this.reply?.where === where, (e) => e.child(sans(11, t.accent, "Why hold it? Type, then ↵")).child(this.replyBox(t)));
+  }
+
+  // a card's open guesses, one check in Needs you (kuchbhi#1546): Confirm all, or Change with a reply; both go to the lead
+  checkCard(t, tk, x) {
+    const id = `check:${tk.id}/${x.id}`, n = x.guesses.length, when = (iso) => new Date(iso).toTimeString().slice(0, 5);
+    return v_flex().id(id).w_full().flex_none().p(8).gap(4).rounded(7).border_1().border_color(t.border).bg(t.raised)
+      .on_click((_e, cx) => cx.stop_propagation())
+      .child(h_flex().child(this.kindBadge(t, "check", ` · ${n} guess${n > 1 ? "es" : ""}`)))
+      .child(sans(12, t.foreground, x.title).font_semibold().w_full())
+      .child(mono(10, t.dim, [x.id, x.state, x.issue].filter(Boolean).join(" · ")).w_full().truncate())
+      .when(!!x.note, (e) => e.child(sans(11, t.muted, x.note).w_full()))
+      .children(x.guesses.map((g) => sans(12, t.foreground, `${g.n}. ${g.text} · ${when(g.at)}`).w_full()))
+      .child(h_flex().w_full().flex_wrap().gap(4)
+        .child(this.btn(t, `${id}:ok`, n > 1 ? "Confirm all" : "Confirm", (cx) => this.act(["card", "check", tk.id, x.id, "ok", "--upto", x.upto], `confirmed ${x.id}; the lead is told`, cx), true))
+        .child(this.btn(t, `${id}:ch`, "Change…", () => { this.reply = { task: tk.id, card: x.id, check: true, upto: x.upto }; this.answer.focus(); }))
+        .when(!!x.pr, (e) => e.child(this.btn(t, `${id}:pr`, `↗ #${String(x.pr).split("/").pop()}`, () => exec("open", [x.pr])))))
+      .when(this.reply?.check && this.reply?.task === tk.id && this.reply?.card === x.id, (e) => e.child(sans(11, t.accent, "Your change, to the lead (name a guess by its number). Type, then ↵")).child(this.replyBox(t)));
   }
 
   landStrip(t) {
@@ -389,7 +406,7 @@ export default class TaskBoard extends View {
     const key = `${tk.id}@${la?.to}`;
     if (p.mode !== "available" || !la?.from || this.waits?.seen?.[key]) return div();
     const s = awaySummary(tk, g, this.liveLand(), this.waits?.away ?? null, la), when = (x) => new Date(x).toTimeString().slice(0, 5);
-    if (!s.waits.length && !s.decided.length && !s.landed.length && !s.parked.length) return div();
+    if (!s.waits.length && !s.checks && !s.landed.length && !s.parked.length) return div();
     const head = (text) => sans(12, t.foreground, text).font_semibold().pt(4);
     const line = (text, ...btns) => h_flex().w_full().gap(6).items_center().child(sans(11, t.muted, text).flex_1().min_w(0)).children(btns);
     const waitBtn = (x) => x.kind === "ask" ? this.btn(t, `sum:${x.id}`, "Land", (cx) => { const a = (this.land ?? []).find((y) => y.id === x.id); if (a) this.landAsk(a, cx); }, true)
@@ -399,9 +416,7 @@ export default class TaskBoard extends View {
       .child(h_flex().w_full().child(sans(12, t.accent, `While you were away (${when(la.from)} to ${when(la.to)})`).font_semibold().flex_1())
         .child(this.btn(t, "sum:done", "Done", () => this.seen(key))))
       .when(s.waits.length > 0, (e) => e.child(head(`Waits on you (${s.waits.length})`)).children(s.waits.map((x) => line(`${x.id === "lead" ? "Lead" : x.id} · ${x.title}${x.cards?.length ? ` · ${x.cards.length} cards wait on it` : ""}`, waitBtn(x)))))
-      .when(s.decided.length > 0, (e) => e.child(head("Decided by the lead (check these)")).children(s.decided.map((x, i) => line(`${x.card} · ${x.title}: built on the guess that ${x.text}`,
-        this.btn(t, `sum:ok${i}`, "Confirm", (cx) => this.act(["send", tk.id, x.card, `The owner confirms your guess: ${x.text}`], `confirmed ${x.card}`, cx)),
-        this.btn(t, `sum:ch${i}`, "Change", () => { this.reply = { task: tk.id, card: x.card, question: false }; this.answer.focus(); this.select(x.card); })))))
+      .when(s.checks > 0, (e) => e.child(head(`Decided by the lead: ${s.checks} check${s.checks > 1 ? "s" : ""} in Needs you`)))
       .when(s.landed.length > 0, (e) => e.child(head("Landed")).child(line(s.landed.map((x) => `${x.pr ?? x.card} ${x.title}`).join(" · "))))
       .when(s.parked.length > 0, (e) => e.child(head("Parked")).children(s.parked.map((x) => line(`${x.card} · ${x.title}${x.note ? `: ${x.note}` : ""}`))));
   }
@@ -427,6 +442,7 @@ export default class TaskBoard extends View {
       return askCmd(["answer", r.land, "--key", "b", "--by", "owner", "--via", "screen", "--note", text])
         .then((x) => { this.flash = x?.code === 0 ? `held: ${r.title}` : `failed: ${lastLine(x)}`; this.landAt = 0; this.readLand(cx); cx.notify(); });
     }
+    if (r.check) return this.act(["card", "check", r.task, r.card, "change", text, "--upto", r.upto], `sent your change on ${r.card} to the lead`, cx);
     this.act([r.question ? "answer" : "send", r.task, r.card, text], `sent to ${r.card}`, cx);
   }
 
@@ -706,7 +722,7 @@ export default class TaskBoard extends View {
   card(t, tk, c) {
     const key = `${tk.id}/${c.id}`, why = this.why[key]?.text ?? "", g = c.gate, q = g?.kind === "question";
     const line = waitLine(c, Date.now()), tag = c.col === "parked" ? COL_TEXT.parked : c.issue ?? (c.reason ? "new" : "");
-    const replying = c.id !== "lead" && this.reply?.task === tk.id && this.reply?.card === c.id, open = !!this.expanded?.[key], links = gateLinks(g?.text), long = !!g && headline(g.text) !== g.text.trim();
+    const replying = c.id !== "lead" && !this.reply?.check && this.reply?.task === tk.id && this.reply?.card === c.id, open = !!this.expanded?.[key], links = gateLinks(g?.text), long = !!g && headline(g.text) !== g.text.trim();
     const acts = [];
     if (tk.state !== "open") return this.closedCard(t, tk, c, tag);
     const ql = questionsLeft(g), kind = askKind(c), ans = kind === "answer" ? answerParts(g.text) : null, more = ans ? !!ans.details || gateCommands(g.text).length > 0 : long;
@@ -795,7 +811,7 @@ export default class TaskBoard extends View {
           .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.openOverview(this.parked.key, this.parked.title, cx))
           .child(sans(12, t.muted, this.parked.title).w_full().truncate()).child(mono(10, t.accent, "not started · click to see it"))))
         .children(this.tasks.map((x) => {
-        const xs = Object.values(this.groups(x)).flat(), badge = taskBadge([...xs.map((c) => c.col), ...landFor(x.line, this.land ?? [], xs).map((a) => this.lv(a)).filter((v) => !v.settled).map((v) => (v.record && !v.stuck ? "working" : "needs"))]), dot = { needs: t.accent, working: t.working }[badge] ?? t.dim;
+        const xs = Object.values(this.groups(x)).flat(), badge = taskBadge([...xs.map((c) => c.col), ...checkItems(x).map(() => "needs"), ...landFor(x.line, this.land ?? [], xs).map((a) => this.lv(a)).filter((v) => !v.settled).map((v) => (v.record && !v.stuck ? "working" : "needs"))]), dot = { needs: t.accent, working: t.working }[badge] ?? t.dim;
         return h_flex().id(`task:${x.id}`).w_full().px(folded ? 18 : 12).py(7).gap(8).items_center().cursor_pointer().when(x.id === this.sel, (e) => e.bg(t.selected))
           .on_click((_e, cx) => { this.pickTask(x.id); cx.notify(); })
           .child(div().size(8).flex_none().rounded(4).bg(dot)).when(!folded, (e) => e.child(sans(12, t.foreground, x.line).flex_1().min_w(0).truncate()));
@@ -835,11 +851,11 @@ export default class TaskBoard extends View {
     const cols = h_flex().id("cols").w_full().flex_1().min_h(0).gap(8).p(10).items_start()
       .on_click((_e, cx) => { this.select(clickSel(this.lastSel?.[tk.id], ids)); cx.notify(); }).children(COLUMNS.map(([k, label]) => {
       // an ask waiting on the lead's review record sits in Working until its 30 minutes are up
-      const waits = ([, v]) => v.record && !v.stuck, extra = k === "needs" ? lands.filter((x) => !waits(x)) : k === "working" ? lands.filter(waits) : [], n = g[k].length + extra.length;
+      const waits = ([, v]) => v.record && !v.stuck, extra = k === "needs" ? lands.filter((x) => !waits(x)) : k === "working" ? lands.filter(waits) : [], checks = k === "needs" && !shut ? checkItems(tk) : [], n = g[k].length + extra.length + checks.length;
       return v_flex().id(`col:${k}`).flex_1().min_w(150).h_full().gap(6)
         .child(sans(11, k === "needs" && n ? t.accent : t.dim, `${label} ${n || ""}`).font_semibold())
         .child(v_flex().id(`col-body:${k}`).w_full().flex_1().min_h(0).gap(6).overflow_y_scrollbar()
-          .children(extra.map(([a, v]) => this.landCard(t, a, v, k === "needs" ? "needs" : "work"))).children(g[k].map((c) => this.card(t, tk, c))));
+          .children(extra.map(([a, v]) => this.landCard(t, a, v, k === "needs" ? "needs" : "work"))).children(g[k].map((c) => this.card(t, tk, c))).children(checks.map((x) => this.checkCard(t, tk, x))));
     }));
     return this.keys(h_flex().size_full().relative().bg(t.background).text_color(t.foreground).child(list).child(v_flex().flex_1().min_w(0).h_full().when(!!landing, (e) => e.child(landing)).child(header).child(cols))
       .when(!!this.ov, (e) => e.child(this.overview(t))));
